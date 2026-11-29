@@ -7,7 +7,7 @@ export default function Terms() {
       <nav className="fh-nav">
         <div className="fh-container fh-nav-inner">
           <Link to="/" className="fh-nav-brand" style={{ textDecoration: "none" }}>
-            <span className="fh-nav-logo">Faith &amp; Harmony</span>
+            <span className="fh-nav-logo">Faith and Harmony</span>
             <span className="fh-nav-llc">LLC</span>
           </Link>
           <div className="fh-nav-links">
@@ -78,7 +78,7 @@ export default function Terms() {
       <footer className="fh-footer">
         <div className="fh-container fh-footer-inner">
           <div>
-            <div className="fh-footer-brand">Faith &amp; Harmony LLC</div>
+            <div className="fh-footer-brand">Faith and Harmony LLC</div>
             <p className="fh-footer-sub">Hampton Roads, Virginia</p>
             <div className="fh-footer-links">
               <Link to="/privacy">Privacy</Link>
@@ -88,7 +88,7 @@ export default function Terms() {
           <div className="fh-footer-right">
             <p><a href="tel:7578438772">757.843.8772</a></p>
             <p><a href="mailto:info@faithandharmonyllc.com">info@faithandharmonyllc.com</a></p>
-            <p>&copy; {new Date().getFullYear()} Faith &amp; Harmony LLC</p>
+            <p>&copy; {new Date().getFullYear()} Faith and Harmony LLC</p>
           </div>
         </div>
       </footer>

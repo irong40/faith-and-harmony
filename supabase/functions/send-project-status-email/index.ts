@@ -55,7 +55,7 @@ const statusConfig: Record<string, {
   complete: {
     subject: "Your {service} Project Is Complete",
     heading: "Project Complete! 🎉",
-    message: "Congratulations! Your project has been completed. All final deliverables have been prepared and are ready for you. Thank you for choosing Faith & Harmony!",
+    message: "Congratulations! Your project has been completed. All final deliverables have been prepared and are ready for you. Thank you for choosing Faith and Harmony!",
     showCta: false,
   },
   on_hold: {
@@ -148,7 +148,7 @@ const handler = async (req: Request): Promise<Response> => {
           <!-- Header -->
           <div style="background: linear-gradient(135deg, #1e3a5f 0%, #2d5a87 100%); padding: 40px; border-radius: 16px 16px 0 0; text-align: center;">
             <h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600;">
-              Faith & Harmony
+              Faith and Harmony
             </h1>
             <p style="color: rgba(255,255,255,0.8); margin: 8px 0 0 0; font-size: 14px;">
               Project Update
@@ -212,7 +212,7 @@ const handler = async (req: Request): Promise<Response> => {
           <!-- Footer -->
           <div style="text-align: center; padding: 24px;">
             <p style="color: #6b7280; margin: 0; font-size: 14px;">
-              Faith & Harmony, LLC<br>
+              Faith and Harmony LLC<br>
               Virginia Beach, VA<br>
               info@faithandharmonyllc.com
             </p>
@@ -226,7 +226,7 @@ const handler = async (req: Request): Promise<Response> => {
     console.log(`Sending ${newStatus} email to ${customerEmail} for project ${project.project_number}`);
     
     const emailResponse = await resend.emails.send({
-      from: "Faith & Harmony <projects@faithandharmonyllc.com>",
+      from: "Faith and Harmony <projects@faithandharmonyllc.com>",
       to: [customerEmail],
       subject: subject,
       html: emailHtml,

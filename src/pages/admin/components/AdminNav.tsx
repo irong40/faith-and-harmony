@@ -338,7 +338,7 @@ export default function AdminNav() {
                       className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       <ExternalLink className="h-4 w-4 shrink-0" />
-                      Faith &amp; Harmony LLC
+                      Faith and Harmony LLC
                     </a>
                   </div>
                 </nav>
@@ -402,7 +402,7 @@ export default function AdminNav() {
               target="_blank"
               rel="noopener noreferrer"
               className="hidden rounded-md p-2 text-muted-foreground transition-colors hover:text-primary md:inline-flex"
-              title="Faith &amp; Harmony LLC website"
+              title="Faith and Harmony LLC website"
               aria-label="Faith and Harmony LLC website (opens in a new tab)"
             >
               <ExternalLink className="h-4 w-4" />

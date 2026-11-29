@@ -40,7 +40,7 @@ Deviations from standard methodology, if any, are documented in the Limitations 
 
 I, the undersigned Remote Pilot-in-Command, attest that:
 
-1. I hold a current FAA Part 107 Remote Pilot Certificate, number `{{PIC_CERT_NUMBER}}`, valid through `{{PIC_EXPIRY}}`.
+1. I hold a current FAA Part 107 Remote Pilot Certificate, valid through `{{PIC_EXPIRY}}`.
 2. I conducted or directly supervised all flight operations described in this report.
 3. A pre-flight inspection of aircraft, control link, and payload was completed before each sortie per 14 CFR 107.49.
 4. All observations, measurements, and findings in this report are true and accurate to the best of my professional knowledge.
@@ -55,7 +55,6 @@ I, the undersigned Remote Pilot-in-Command, attest that:
 <div style="font-size: 9pt; color: #64607a;">Remote Pilot-in-Command signature</div>
 <br>
 <strong>{{PIC_NAME}}</strong><br>
-Part 107 Cert #: {{PIC_CERT_NUMBER}}<br>
 Date: {{SIGN_DATE}}
 </td>
 <td style="width:50%; border:none;">

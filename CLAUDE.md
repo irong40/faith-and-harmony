@@ -2,11 +2,11 @@
 At session start, read `.claude/session-handoff.md` and `.claude/project-state.json` for last session's context.
 At session end, run /qend to save handoff notes.
 
-# Sentinel Aerial Inspections / Faith & Harmony LLC
+# Sentinel Aerial Inspections / Faith and Harmony LLC
 
 ## Project Identity
 
-Faith & Harmony LLC, doing business as Sentinel Aerial Inspections. 100% veteran owned drone services company based in Hampton Roads, Virginia. Owner is Dr. Adam Pierce, U.S. Army veteran (Captain, 9 years active duty). Primary MOS 13A Field Artillery, Functional Area 53A Information Systems Management.
+Faith and Harmony LLC, doing business as Sentinel Aerial Inspections. 100% veteran owned drone services company based in Hampton Roads, Virginia. Owner is Dr. Adam Pierce, U.S. Army veteran (Captain, 9 years active duty). Primary MOS 13A Field Artillery, Functional Area 53A Information Systems Management.
 
 Services include aerial photography, 3D photogrammetry, and property inspections for real estate professionals, commercial contractors, and faith based organizations across Virginia, Maryland, and Northern North Carolina.
 
@@ -200,7 +200,7 @@ Use these exact names. Do not substitute or abbreviate.
 
 - "Matrice 4E" (never "Mavic 4" or "M4E" unless in a table where space is constrained)
 - "Mavic 3 Enterprise" (never "M3E" unless in a table)
-- "Faith and Harmony LLC" or "Faith & Harmony LLC" (the ampersand is acceptable)
+- "Faith and Harmony LLC" (always "and", never "&"; no "(DBA)" and no Part 107 certificate number on any client document; Adam 2026-11-27)
 - "Sentinel Aerial Inspections" (full DBA name)
 - "Trestle" (the field operations command center app)
 - "Emlid Reach RS3" (the RTK base station/rover, never "Reach 3" or "RS3" alone in formal documents)

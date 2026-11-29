@@ -18,7 +18,7 @@ serve(async (req) => {
       throw new Error("ANTHROPIC_API_KEY is not configured");
     }
 
-    const prompt = `You are a professional business proposal writer for Faith & Harmony LLC, a technology and creative services company. Generate a professional proposal based on the following service request:
+    const prompt = `You are a professional business proposal writer for Faith and Harmony LLC, a technology and creative services company. Generate a professional proposal based on the following service request:
 
 Service Type: ${serviceName}
 Client Name: ${serviceRequest.client_name}

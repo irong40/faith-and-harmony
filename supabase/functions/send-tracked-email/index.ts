@@ -72,7 +72,7 @@ serve(async (req) => {
       <body>
         ${body.split('\n').map(line => `<p>${line || '&nbsp;'}</p>`).join('')}
         <div class="signature">
-          <p class="signature-name">Faith & Harmony LLC</p>
+          <p class="signature-name">Faith and Harmony LLC</p>
           <p class="signature-company">Professional Aerial Photography Services</p>
           <p><a href="https://faithandharmonyllc.com?ref=${trackingId}">faithandharmonyllc.com</a></p>
         </div>
@@ -83,7 +83,7 @@ serve(async (req) => {
 
     // Send email via Resend
     const { data: emailResult, error: emailError } = await resend.emails.send({
-      from: 'Faith & Harmony <info@faithandharmonyllc.com>',
+      from: 'Faith and Harmony <info@faithandharmonyllc.com>',
       to: [recipientEmail],
       subject: subject,
       html: htmlBody,

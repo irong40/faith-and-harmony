@@ -2,7 +2,7 @@
  * Brand Constants for both entities
  *
  * SAI (Sentinel Aerial Inspections) = drone services brand
- * F&H (Faith & Harmony LLC) = parent company / general services
+ * F&H (Faith and Harmony LLC) = parent company / general services
  *
  * Use SAI_BRAND for all drone, aerial, inspection, and proposal work.
  * Use FH_BRAND for parent company pages and general business.
@@ -46,7 +46,7 @@ export const SAI_BRAND = {
 } as const;
 
 export const FH_BRAND = {
-  name: "Faith & Harmony LLC",
+  name: "Faith and Harmony LLC",
   tagline: "Veteran-Owned Professional Services",
   email: "info@faithandharmonyllc.com",
   emailPayment: "faithandharmonyllc@gmail.com",
@@ -85,7 +85,7 @@ export const FH_BRAND = {
     slate: "220 15% 42%",
   },
 
-  copyright: `\u00a9 ${new Date().getFullYear()} Faith & Harmony LLC. All rights reserved.`,
+  copyright: `\u00a9 ${new Date().getFullYear()} Faith and Harmony LLC. All rights reserved.`,
 } as const;
 
 // Report-specific colors: light, printable, high-contrast on white paper
