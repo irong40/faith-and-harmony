@@ -82,7 +82,7 @@ def _generate_pdf_report(
     <p><strong>Point Cloud Density:</strong> {meta.get('pc_quality', 'N/A')}</p>
   </div>
   <div class="footer">
-    <p>Sentinel Aerial Inspections | Faith &amp; Harmony LLC</p>
+    <p>Sentinel Aerial Inspections | Faith and Harmony LLC</p>
   </div>
 </body></html>"""
 

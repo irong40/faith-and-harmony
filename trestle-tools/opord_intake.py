@@ -352,7 +352,7 @@ def render_pdf_bytes(row: dict) -> bytes:
     flow.append(Paragraph(f"<b>Total Project Investment: {money(row.get('total_investment'))}</b>",
                           ParagraphStyle("tot", parent=body, fontSize=13)))
     flow.append(Spacer(1, 16))
-    flow.append(Paragraph("Sentinel Aerial Inspections &mdash; Faith &amp; Harmony LLC &mdash; "
+    flow.append(Paragraph("Sentinel Aerial Inspections &mdash; Faith and Harmony LLC &mdash; "
                           "Veteran Owned, Hampton Roads VA",
                           ParagraphStyle("foot", parent=body, fontSize=8, textColor=colors.grey)))
     doc.build(flow)

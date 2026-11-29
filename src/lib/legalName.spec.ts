@@ -8,9 +8,10 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const ROOT = join(__dirname, '..', '..');
-const EXT = /\.(ts|tsx|js|css|html|md)$/;
+const EXT = /\.(ts|tsx|js|css|html|md|py)$/;
 
 function walk(dir: string, out: string[] = []): string[] {
+  if (statSync(dir).isFile()) return [dir];
   for (const name of readdirSync(dir)) {
     if (name === 'node_modules' || name.startsWith('.')) continue;
     const p = join(dir, name);
@@ -20,10 +21,15 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function hits(dirs: string[], pattern: RegExp): string[] {
+// An entry is a folder, a single file, or [folder, file pattern] to scan only
+// some of a folder's files.
+type Scan = string | [string, RegExp];
+
+function hits(dirs: Scan[], pattern: RegExp): string[] {
   const found: string[] = [];
-  for (const d of dirs) {
-    for (const file of walk(join(ROOT, d))) {
+  for (const entry of dirs) {
+    const [d, only] = typeof entry === 'string' ? [entry, EXT] : entry;
+    for (const file of walk(join(ROOT, d)).filter((p) => only.test(p))) {
       readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, i) => {
         if (pattern.test(line)) found.push(`${relative(ROOT, file)}:${i + 1}: ${line.trim()}`);
       });
@@ -32,7 +38,17 @@ function hits(dirs: string[], pattern: RegExp): string[] {
   return found;
 }
 
-const SCANNED = ['src', 'supabase/functions', 'docs/report-templates'];
+// Everything that prints for a client: the app (src, index.html), edge
+// functions, the report kit, the processing server's survey report PDF, and
+// the trestle-tools generators (its .py files; its .md files are internal PRDs).
+const SCANNED: Scan[] = [
+  'src',
+  'supabase/functions',
+  'docs/report-templates',
+  'processing-server',
+  ['trestle-tools', /\.py$/],
+  'index.html',
+];
 
 describe('company legal name (Adam 2026-11-27)', () => {
   it('never writes the name with an ampersand', () => {
