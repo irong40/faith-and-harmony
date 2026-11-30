@@ -6,7 +6,10 @@
 //
 // This is a MAINTENANCE RECORD. It must never say or imply certification,
 // airworthiness or compliance, so the letterhead's "FAA Part 107 Certified"
-// tagline and "FAA Part 107" footer badge are left off on purpose.
+// tagline half and "FAA Part 107" footer badge are left off on purpose. This is a
+// deliberate variant of LH-SAI v1.1: the pilot certificate is not the aircraft's.
+// As in v1.1 the header names no legal entity; Faith and Harmony LLC appears once,
+// in the footer copyright line.
 //
 // Layout: the letterhead header and footer sit in a table <thead>/<tfoot>,
 // which Chrome repeats on every printed page; page numbers come from the
@@ -25,7 +28,7 @@ export const NO_NEXT_DUE = 'No next-due date or flight-hour threshold is recorde
 /** From cowork-context/business-facts.md (company, city, phone, email, website). */
 export const SAI_LETTERHEAD = {
   company: 'Sentinel Aerial Inspections',
-  tagline: 'Veteran-Owned',
+  tagline: 'Veteran-Owned Small Business',
   legalName: 'Faith and Harmony LLC',
   cityState: 'Chesapeake, Virginia',
   phone: '757.843.8772',
@@ -155,6 +158,7 @@ function metaRow(label: string, value: string) {
 export function buildMaintenanceRecordHtml(input: MaintenanceRecordInput): string {
   const { aircraft, period, generatedOn, crestSrc, testBanner } = input;
   const L = SAI_LETTERHEAD;
+  const copyrightYear = /^[0-9]{4}/.test(generatedOn) ? generatedOn.slice(0, 4) : String(new Date().getFullYear());
   const history = entriesInPeriod(input);
   const due = nextDueItems(input);
   const name = aircraft.nickname ? `${esc(aircraft.model)} (${escapeHtml(aircraft.nickname)})` : esc(aircraft.model);
@@ -205,14 +209,14 @@ export function buildMaintenanceRecordHtml(input: MaintenanceRecordInput): strin
       <img src="${escapeHtml(crestSrc)}" alt="Sentinel Aerial Inspections" class="letterhead-logo">
       <div><div class="letterhead-company">${L.company}</div><div class="letterhead-tagline">${L.tagline}</div></div>
     </div>
-    <div class="letterhead-contact"><strong>${L.legalName}</strong><br>${L.cityState}<br>${L.phone} &middot; ${L.email}<br>${L.website}</div>
+    <div class="letterhead-contact">${L.cityState}<br>${L.phone}<br>${L.website}</div>
   </div>
   ${testBanner ? `<div class="test-banner">${escapeHtml(testBanner)}</div>` : ''}
 </td></tr></thead>
 <tfoot><tr><td>
   <div class="letterhead-footer">
-    <div>Sentinel Aerial Inspections &mdash; a service line of Faith and Harmony LLC &middot; Maintenance record, not a certification</div>
-    <div>Generated ${escapeHtml(generatedOn)}</div>
+    <div>${L.company} &middot; Maintenance record, not a certification</div>
+    <div>&copy; ${escapeHtml(copyrightYear)} ${L.legalName}. All rights reserved. &middot; Generated ${escapeHtml(generatedOn)}</div>
   </div>
 </td></tr></tfoot>
 <tbody><tr><td>
@@ -238,7 +242,7 @@ export function buildMaintenanceRecordHtml(input: MaintenanceRecordInput): strin
   ${dueHtml}
   <div class="signature">
     <h2>Review</h2>
-    <p>Reviewed against the source records listed above. Unknown values are shown as "unknown" and were not estimated.</p>
+    <p>To be completed by the reviewer. Entries are as logged in the company CRM. Values not recorded are shown as "unknown" and were not estimated.</p>
     <div class="lines">
       <div class="line">Reviewed by (name)</div>
       <div class="line">Signature</div>

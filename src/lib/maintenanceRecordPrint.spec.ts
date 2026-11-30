@@ -74,16 +74,42 @@ describe('buildMaintenanceRecordHtml', () => {
     expect(html).toContain(RECORD_TITLE);
   });
 
-  it('letterhead names the legal entity Faith and Harmony LLC, not tagged DBA (the DBA is Sentinel Aerial Inspections)', () => {
+  it('LH-SAI v1.1: legal entity once (footer copyright), no DBA line, no header company line or email', () => {
     const html = buildMaintenanceRecordHtml(input([]));
-    expect(html).toContain('<strong>Faith and Harmony LLC</strong>');
-    expect(html).not.toMatch(/Harmony LLC \(DBA\)/);
+    const header = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'));
+    expect(header).not.toMatch(/Faith|Harmony|DBA|@/);
+    expect(html).not.toMatch(/\(DBA\)|a\sDBA\sof/);
+    expect(html.match(/Faith and Harmony LLC/g)?.length).toBe(1);
+    expect(html).toContain('&copy; 2026 Faith and Harmony LLC. All rights reserved.');
+    expect(html).toContain('<div>Sentinel Aerial Inspections &middot; Maintenance record, not a certification</div>');
   });
 
-  it('writes the legal name Faith and Harmony LLC everywhere on the page, footer included, never with "&"', () => {
+  it('writes the legal name Faith and Harmony LLC, never with "&"', () => {
     const html = buildMaintenanceRecordHtml(input(Array.from({ length: 3 }, (_, i) => entry(i))));
-    expect(html).toContain('a service line of Faith and Harmony LLC');
     expect(html).not.toMatch(/Faith\s*(&amp;|&#0*38;|&)\s*Harmony/i);
+  });
+
+  it('tagline reads Veteran-Owned Small Business with no Part 107 half', () => {
+    const html = buildMaintenanceRecordHtml(input([]));
+    expect(html).toContain('>Veteran-Owned Small Business<');
+    expect(html).not.toMatch(/part 107/i);
+  });
+
+  it('review line states a review is still to be done, not that one happened', () => {
+    const html = buildMaintenanceRecordHtml(input([]));
+    expect(html).toContain('To be completed by the reviewer. Entries are as logged in the company CRM.');
+    expect(html).not.toContain('Reviewed against the source records');
+  });
+
+  it('review line keeps its full wording, including the unknown-values sentence', () => {
+    const html = buildMaintenanceRecordHtml(input([]));
+    expect(html).toContain('Values not recorded are shown as "unknown" and were not estimated.');
+  });
+
+  it('footer right half: copyright year follows the generated date, and Generated date is kept', () => {
+    const html = buildMaintenanceRecordHtml({ ...input([]), generatedOn: '2027-03-09' });
+    expect(html).toContain('&copy; 2027 Faith and Harmony LLC. All rights reserved. &middot; Generated 2027-03-09');
+    expect(html).not.toContain('&copy; 2026');
   });
 
   it('never claims certification, airworthiness or compliance outside the disclaimer', () => {
