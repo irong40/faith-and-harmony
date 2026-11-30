@@ -11,7 +11,7 @@
 
 export const REVIEW_EMAIL = "dradamopierce@gmail.com";
 // The address notification-email already sends from (verified Resend domain).
-export const FROM_EMAIL = "Faith & Harmony <info@faithandharmonyllc.com>";
+export const FROM_EMAIL = "Faith and Harmony <info@faithandharmonyllc.com>";
 
 // Va. Code § 54.1-402(C) note. Must equal Sortie's
 // sortie/services/reports/generator.py STATUTORY_PHOTOGRAMMETRY_NOTE byte for

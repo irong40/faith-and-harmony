@@ -47,7 +47,7 @@ const handler = async (req: Request): Promise<Response> => {
 
     // Send confirmation to client
     const clientEmailResult = await resend.emails.send({
-      from: "Faith & Harmony <info@faithandharmonyllc.com>",
+      from: "Faith and Harmony <info@faithandharmonyllc.com>",
       to: [data.clientEmail],
       subject: `We Received Your Service Request - ${data.serviceName}`,
       html: `
@@ -68,7 +68,7 @@ const handler = async (req: Request): Promise<Response> => {
         <body>
           <div class="container">
             <div class="header">
-              <h1>Faith & Harmony LLC</h1>
+              <h1>Faith and Harmony LLC</h1>
               <p class="gold">Rooted in Purpose, Driven by Service</p>
             </div>
             <div class="content">
@@ -94,10 +94,10 @@ const handler = async (req: Request): Promise<Response> => {
 
               <p>If you have any questions before we reach out, feel free to reply to this email.</p>
               
-              <p>Best regards,<br><strong>The Faith & Harmony Team</strong></p>
+              <p>Best regards,<br><strong>The Faith and Harmony Team</strong></p>
             </div>
             <div class="footer">
-              <p>&copy; 2025 Faith & Harmony LLC. All rights reserved.</p>
+              <p>&copy; 2025 Faith and Harmony LLC. All rights reserved.</p>
               <p>info@faithandharmonyllc.com</p>
             </div>
           </div>
@@ -110,7 +110,7 @@ const handler = async (req: Request): Promise<Response> => {
 
     // Send notification to admin
     const adminEmailResult = await resend.emails.send({
-      from: "Faith & Harmony <info@faithandharmonyllc.com>",
+      from: "Faith and Harmony <info@faithandharmonyllc.com>",
       to: ["info@faithandharmonyllc.com"],
       subject: `🔔 New Service Request: ${data.serviceName} from ${data.clientName}`,
       html: `

@@ -162,7 +162,7 @@ serve(async (req) => {
         </div>
         
         <p style="text-align: center; color: #9ca3af; font-size: 12px; margin-top: 20px;">
-          Faith & Harmony LLC • Automated Notification
+          Faith and Harmony LLC • Automated Notification
         </p>
       </body>
       </html>
@@ -170,7 +170,7 @@ serve(async (req) => {
 
     try {
       await resend.emails.send({
-        from: "Faith & Harmony <notifications@faithandharmony.org>",
+        from: "Faith and Harmony <notifications@faithandharmony.org>",
         to: [adminEmail],
         subject: `💳 Payment Claim: ${invoice.invoice_number} - ${customerName}`,
         html: emailHtml,

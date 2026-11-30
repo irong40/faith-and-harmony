@@ -65,7 +65,7 @@ const Auth = () => {
       if (roles.includes('pilot')) {
         navigate('/pilot');
       } else if (roles.includes('admin')) {
-        // Same rule as RootRedirect in App.tsx: Office on the Faith & Harmony
+        // Same rule as RootRedirect in App.tsx: Office on the Faith and Harmony
         // domain, Mission Control on the Trestle domain.
         navigate(window.location.hostname.includes('trestle') ? '/admin' : '/admin/office');
       }
@@ -215,7 +215,7 @@ const Auth = () => {
   const getSubtitle = () => {
     if (ssoCallback) return 'Sign in to continue to Event Tracking';
     switch (view) {
-      case 'login': return isTrestle ? 'Trestle Pilot Portal' : 'Faith & Harmony Admin';
+      case 'login': return isTrestle ? 'Trestle Pilot Portal' : 'Faith and Harmony Admin';
       case 'forgot-password': return 'Enter your email to receive a reset link';
       case 'reset-password': return 'Enter your new password below';
     }

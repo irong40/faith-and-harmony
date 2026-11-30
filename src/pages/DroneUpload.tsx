@@ -437,7 +437,7 @@ export default function DroneUpload() {
       {/* Footer */}
       <footer className="border-t mt-auto py-4 bg-muted/30">
         <div className="container mx-auto px-4 text-center text-sm text-muted-foreground">
-          &copy; {new Date().getFullYear()} Faith &amp; Harmony LLC DBA Sentinel Aerial Inspections. All rights reserved.
+          &copy; {new Date().getFullYear()} Faith and Harmony LLC. All rights reserved.
         </div>
       </footer>
     </div>

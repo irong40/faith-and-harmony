@@ -46,7 +46,7 @@
 | # Sorties | `{{NUM_SORTIES}}` |
 | Total Flight Time | `{{FLIGHT_HHMM}}` |
 | Remote PIC | `{{PIC_NAME}}` |
-| Part 107 Cert # | `{{PIC_CERT_NUMBER}}` (expires `{{PIC_EXPIRY}}`) |
+| Part 107 Certificate | Current (expires `{{PIC_EXPIRY}}`) |
 | Visual Observer(s) | `{{VO_NAMES}}` or "None — VLOS operation by PIC" |
 | Ground Crew | `{{CREW_NAMES_ROLES}}` |
 

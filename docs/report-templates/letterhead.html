@@ -5,19 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{DOCUMENT_TITLE}} — Sentinel Aerial Inspections</title>
 <style>
+  /* Fonts load from the fonts/ folder beside this file (SIL OFL, licence files in the folder), not from the system or the web. */
+  @font-face { font-family: 'Bebas Neue'; src: url('fonts/BebasNeue-Regular.ttf') format('truetype'); font-weight: 400; }
+  @font-face { font-family: 'Geist'; src: url('fonts/Geist-Regular.ttf') format('truetype'); font-weight: 400; }
+  @font-face { font-family: 'Geist'; src: url('fonts/Geist-Medium.ttf') format('truetype'); font-weight: 500; }
+  @font-face { font-family: 'Geist'; src: url('fonts/Geist-SemiBold.ttf') format('truetype'); font-weight: 600; }
+  @font-face { font-family: 'Geist'; src: url('fonts/Geist-Bold.ttf') format('truetype'); font-weight: 700; }
   @page {
     size: letter;
     margin: 0.75in 0.9in;
     @bottom-right {
       content: "Page " counter(page) " of " counter(pages);
-      font-family: 'Inter', 'Segoe UI', sans-serif;
+      font-family: 'Geist', 'Segoe UI', sans-serif;
       font-size: 8pt;
       color: #64607a;
     }
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
-    font-family: 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+    font-family: 'Geist', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
     font-size: 10.5pt;
     line-height: 1.55;
     color: #1a1a1a;
@@ -102,8 +108,9 @@
     margin-bottom: 4px;
   }
   .doc-title {
+    font-family: 'Bebas Neue', 'Geist', 'Segoe UI', sans-serif;
     font-size: 20pt;
-    font-weight: 700;
+    font-weight: 400;
     color: #0f0f0f;
     line-height: 1.2;
     margin-bottom: 8px;
@@ -333,11 +340,10 @@
     <img src="assets/sai-logo.png" alt="Sentinel Aerial Inspections" class="letterhead-logo">
     <div>
       <div class="letterhead-company">Sentinel Aerial Inspections</div>
-      <div class="letterhead-tagline">Veteran-Owned &middot; FAA Part 107 Certified &middot; Insured</div>
+      <div class="letterhead-tagline">Veteran-Owned Small Business &middot; FAA Part 107 Certified Remote Pilot</div>
     </div>
   </div>
   <div class="letterhead-contact">
-    <strong>Faith &amp; Harmony LLC (DBA)</strong><br>
     Hampton Roads, Virginia<br>
     (757) 843-8772<br>
     <a href="mailto:info@sentinelaerialinspections.com">info@sentinelaerialinspections.com</a><br>
@@ -363,7 +369,6 @@
   <div class="row"><span class="label">Flight Date(s)</span><span class="value">{{FLIGHT_DATES}}</span></div>
   <div class="row"><span class="label">Report Date</span><span class="value">{{REPORT_DATE}}</span></div>
   <div class="row"><span class="label">Remote PIC</span><span class="value">{{PIC_NAME}}</span></div>
-  <div class="row"><span class="label">Part 107 Cert #</span><span class="value">{{PIC_CERT}}</span></div>
   <div class="row"><span class="label">Aircraft</span><span class="value">{{AIRCRAFT_MODEL}}</span></div>
   <div class="row"><span class="label">FAA Registration</span><span class="value">{{FAA_REG}}</span></div>
   <div class="row"><span class="label">Sensor(s)</span><span class="value">{{SENSORS}}</span></div>
@@ -380,8 +385,8 @@
 <!-- FOOTER -->
 <div class="letterhead-footer">
   <div>
-    <span class="footer-badge">SDVOSB</span><span class="footer-badge">FAA Part 107</span>
-    Sentinel Aerial Inspections &mdash; a DBA of Faith &amp; Harmony LLC
+    <span class="footer-badge">FAA Part 107</span>
+    Sentinel Aerial Inspections
     <div class="letterhead-footer-legal">
       This document contains proprietary information prepared for the exclusive use of the named client.
       Unauthorized reproduction, distribution, or disclosure is prohibited. All imagery, data, and analysis are
@@ -390,8 +395,7 @@
     </div>
   </div>
   <div style="text-align: right;">
-    &copy; {{YEAR}} Faith &amp; Harmony LLC<br>
-    All rights reserved.<br>
+    &copy; {{YEAR}} Faith and Harmony LLC. All rights reserved.<br>
     Report ID: {{REPORT_ID}}
   </div>
 </div>

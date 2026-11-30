@@ -20,7 +20,7 @@ Pursuant to **FAR 52.227-14** (Rights in Data — General), Sentinel Aerial Insp
 
 > LIMITED RIGHTS
 > Contract No.: `{{CONTRACT_NO}}`
-> Contractor Name: Faith & Harmony LLC dba Sentinel Aerial Inspections
+> Contractor Name: Faith and Harmony LLC dba Sentinel Aerial Inspections
 > Contractor Address: Hampton Roads, Virginia
 > Expiration Date: `{{EXPIRATION}}` (or "None" if no expiration)
 > The Government's rights to use, modify, reproduce, release, perform, display, or disclose these technical data are restricted by paragraph (b)(3) of the Rights in Data—General clause contained in the above identified contract.

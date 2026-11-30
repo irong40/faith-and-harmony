@@ -129,13 +129,13 @@ const ReportPrintView = forwardRef<HTMLDivElement, ReportPrintViewProps>(
           }}
         >
           <div>
-            Faith &amp; Harmony LLC — faithandharmonyllc.com
+            Faith and Harmony LLC — faithandharmonyllc.com
             <div style={{ fontSize: "7.5pt", color: REPORT_COLORS.textMuted, marginTop: "4px" }}>
-              {SAI_BRAND.name} is a service line of Faith &amp; Harmony LLC.
+              {SAI_BRAND.name} is a service line of Faith and Harmony LLC.
             </div>
           </div>
           <div style={{ textAlign: "right" }}>
-            &copy; 2026 Faith &amp; Harmony LLC<br />
+            &copy; 2026 Faith and Harmony LLC<br />
             All rights reserved.
           </div>
         </div>

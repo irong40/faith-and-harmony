@@ -106,7 +106,7 @@ serve(async (req) => {
         }
       : {
           company_name: "Sentinel Aerial Inspections",
-          legal_name: "Faith & Harmony LLC",
+          legal_name: "Faith and Harmony LLC",
           dba: "Sentinel Aerial Inspections",
           tagline: "Professional Drone Services — Hampton Roads",
           color_primary: "#1C1C1C",

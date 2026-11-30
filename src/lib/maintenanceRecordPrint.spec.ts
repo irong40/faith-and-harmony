@@ -78,7 +78,7 @@ describe('buildMaintenanceRecordHtml', () => {
     const html = buildMaintenanceRecordHtml(input([]));
     const header = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'));
     expect(header).not.toMatch(/Faith|Harmony|DBA|@/);
-    expect(html).not.toMatch(/\(DBA\)|a DBA of/);
+    expect(html).not.toMatch(/\(DBA\)|a\sDBA\sof/);
     expect(html.match(/Faith and Harmony LLC/g)?.length).toBe(1);
     expect(html).toContain('&copy; 2026 Faith and Harmony LLC. All rights reserved.');
     expect(html).toContain('<div>Sentinel Aerial Inspections &middot; Maintenance record, not a certification</div>');
@@ -86,7 +86,6 @@ describe('buildMaintenanceRecordHtml', () => {
 
   it('writes the legal name Faith and Harmony LLC, never with "&"', () => {
     const html = buildMaintenanceRecordHtml(input(Array.from({ length: 3 }, (_, i) => entry(i))));
-    expect(html).not.toContain('Faith &amp; Harmony');
     expect(html).not.toMatch(/Faith\s*(&amp;|&#0*38;|&)\s*Harmony/i);
   });
 

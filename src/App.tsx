@@ -83,7 +83,7 @@ function RootRedirect() {
     if (isTrestleDomain()) return <Navigate to="/auth" replace />;
     return <LandingPage />;
   }
-  // An admin on the Faith & Harmony domain starts at the Office (what needs a
+  // An admin on the Faith and Harmony domain starts at the Office (what needs a
   // decision today). On the Trestle domain the landing stays Mission Control:
   // Trestle is the field tool and is kept narrow on purpose.
   if (isAdmin) return <Navigate to={isTrestleDomain() ? "/admin" : "/admin/office"} replace />;

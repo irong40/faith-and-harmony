@@ -14,7 +14,7 @@ const BRAND = {
   purple: "#2b0a3d",
   gold: "#dfae62",
   cream: "#eae3d9",
-  companyName: "Faith & Harmony LLC",
+  companyName: "Faith and Harmony LLC",
   tagline: "Rooted in Purpose. Driven by Service.",
   email: "info@faithandharmonyllc.com",
   website: "faithandharmonyllc.com",
@@ -119,7 +119,7 @@ serve(async (req: Request): Promise<Response> => {
     const subject = `${prefix}: ${payload.title}`;
 
     const emailResponse = await resend.emails.send({
-      from: `Faith & Harmony <${BRAND.email}>`,
+      from: `Faith and Harmony <${BRAND.email}>`,
       to: [recipient],
       subject,
       html: buildEmailHtml(payload),
