@@ -15,7 +15,7 @@ export default function LandingPage() {
       <nav className="fh-nav">
         <div className="fh-container fh-nav-inner">
           <div className="fh-nav-brand">
-            <span className="fh-nav-logo">Faith & Harmony</span>
+            <span className="fh-nav-logo">Faith and Harmony</span>
             <span className="fh-nav-llc">LLC</span>
           </div>
           <div className="fh-nav-links">
@@ -33,7 +33,7 @@ export default function LandingPage() {
         <div className="fh-hero-glow" />
         <div className="fh-container fh-hero-content">
           <h1 className="fh-hero-title">
-            Faith &amp; Harmony
+            Faith and Harmony
             <span className="fh-hero-accent">Limited Liability Company</span>
           </h1>
           <p className="fh-hero-subtitle">Veteran-Owned Professional Services</p>
@@ -124,7 +124,7 @@ export default function LandingPage() {
           <div className="fh-about-grid">
             <div className="fh-about-text">
               <p>
-                Faith &amp; Harmony LLC is a veteran-owned company based in Hampton Roads,
+                Faith and Harmony LLC is a veteran-owned company based in Hampton Roads,
                 Virginia. Founded by Adam Pierce, a U.S. military veteran, we bring
                 discipline, precision, and integrity to everything we do.
               </p>
@@ -195,7 +195,7 @@ export default function LandingPage() {
       <footer className="fh-footer">
         <div className="fh-container fh-footer-inner">
           <div>
-            <div className="fh-footer-brand">Faith &amp; Harmony LLC</div>
+            <div className="fh-footer-brand">Faith and Harmony LLC</div>
             <p className="fh-footer-sub">Hampton Roads, Virginia</p>
             <div className="fh-footer-links">
               <Link to="/privacy">Privacy</Link>
@@ -205,7 +205,7 @@ export default function LandingPage() {
           <div className="fh-footer-right">
             <p><a href="tel:7578438772">757.843.8772</a></p>
             <p><a href="mailto:info@faithandharmonyllc.com">info@faithandharmonyllc.com</a></p>
-            <p>&copy; {new Date().getFullYear()} Faith &amp; Harmony LLC</p>
+            <p>&copy; {new Date().getFullYear()} Faith and Harmony LLC</p>
           </div>
         </div>
       </footer>

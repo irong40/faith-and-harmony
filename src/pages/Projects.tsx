@@ -3,7 +3,7 @@ import "./landing.css";
 
 const projects = [
   {
-    name: "Faith & Harmony LLC",
+    name: "Faith and Harmony LLC",
     url: "https://faithandharmonyllc.com",
     description: "Parent company and business operations hub",
   },
@@ -51,7 +51,7 @@ export default function Projects() {
         <div className="fh-container fh-nav-inner">
           <div className="fh-nav-brand">
             <Link to="/" style={{ textDecoration: "none", color: "inherit" }}>
-              <span className="fh-nav-logo">Faith &amp; Harmony</span>
+              <span className="fh-nav-logo">Faith and Harmony</span>
               <span className="fh-nav-llc">LLC</span>
             </Link>
           </div>
@@ -63,7 +63,7 @@ export default function Projects() {
           <h2 className="fh-section-title">Live Projects</h2>
           <div className="fh-title-bar" />
           <p className="fh-section-subtitle">
-            Active applications and websites built and maintained by Faith &amp; Harmony LLC.
+            Active applications and websites built and maintained by Faith and Harmony LLC.
           </p>
           <div className="fh-grid" style={{ marginTop: "2rem" }}>
             {projects.map((project) => (
@@ -91,13 +91,13 @@ export default function Projects() {
       <footer className="fh-footer">
         <div className="fh-container fh-footer-inner">
           <div>
-            <div className="fh-footer-brand">Faith &amp; Harmony LLC</div>
+            <div className="fh-footer-brand">Faith and Harmony LLC</div>
             <p className="fh-footer-sub">Hampton Roads, Virginia</p>
           </div>
           <div className="fh-footer-right">
             <p><a href="tel:7578438772">757.843.8772</a></p>
             <p><a href="mailto:info@faithandharmonyllc.com">info@faithandharmonyllc.com</a></p>
-            <p>&copy; {new Date().getFullYear()} Faith &amp; Harmony LLC. All rights reserved.</p>
+            <p>&copy; {new Date().getFullYear()} Faith and Harmony LLC. All rights reserved.</p>
           </div>
         </div>
       </footer>

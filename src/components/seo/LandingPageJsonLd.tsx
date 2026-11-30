@@ -4,7 +4,7 @@ const localBusinessSchema = {
   "@context": "https://schema.org",
   "@type": "LocalBusiness",
   "name": "Sentinel Aerial Inspections",
-  "alternateName": "Faith & Harmony LLC",
+  "alternateName": "Faith and Harmony LLC",
   "description": "Veteran owned drone services company providing aerial photography, property inspections, and 3D photogrammetry in Hampton Roads VA and surrounding areas.",
   "url": "https://sentinelaerialinspections.com",
   "telephone": "+17578438772",

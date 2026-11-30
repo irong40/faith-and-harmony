@@ -343,7 +343,7 @@ Deno.serve(async (req) => {
 // PDF Generation (simplified text-based PDF)
 async function generatePDF(template: any, data: Record<string, unknown>): Promise<Uint8Array> {
   const config = template.template_config || {};
-  const header = config.header || "Faith & Harmony LLC";
+  const header = config.header || "Faith and Harmony LLC";
   const footer = config.footer || "";
 
   // Build content sections

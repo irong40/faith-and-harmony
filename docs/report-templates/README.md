@@ -1,6 +1,6 @@
 # SAI Report Templates
 
-Client-facing deliverable report templates for Sentinel Aerial Inspections (a DBA of Faith & Harmony LLC). These replace bare-bones output with professional, government/insurance/legal-grade documentation.
+Client-facing deliverable report templates for Sentinel Aerial Inspections (a service line of Faith and Harmony LLC). These replace bare-bones output with professional, government/insurance/legal-grade documentation.
 
 ---
 

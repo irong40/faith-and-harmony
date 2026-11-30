@@ -182,7 +182,7 @@ export default function QuoteAcceptancePage() {
   // Resolve brand with SAI fallbacks
   const brand: BrandPayload = quote?.brand ?? {
     company_name: "Sentinel Aerial Inspections",
-    legal_name: "Faith & Harmony LLC",
+    legal_name: "Faith and Harmony LLC",
     dba: "Sentinel Aerial Inspections",
     tagline: "Professional Drone Services — Hampton Roads",
     color_primary: "#1C1C1C",
@@ -413,7 +413,7 @@ export default function QuoteAcceptancePage() {
           <p className="font-semibold" style={{ color: brand.color_accent }}>{brand.company_name}</p>
           <p className="text-sm text-white/60 mt-1">{brand.reply_to}</p>
           <p className="text-xs text-white/40 mt-2">
-            &copy; {new Date().getFullYear()} {brand.legal_name}{brand.dba ? ` DBA ${brand.dba}` : ""}. All rights reserved.
+            &copy; {new Date().getFullYear()} {brand.legal_name}. All rights reserved.
           </p>
         </div>
       </footer>

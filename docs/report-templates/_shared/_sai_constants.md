@@ -49,7 +49,7 @@
 
 | Field | Value | Notes |
 |---|---|---|
-| Legal Name | Faith & Harmony LLC | |
+| Legal Name | Faith and Harmony LLC | |
 | DBA | Sentinel Aerial Inspections | |
 | Business Structure | Limited Liability Company (single-member) | |
 | State of Formation | Virginia | |
@@ -119,7 +119,7 @@
 | Field | Value |
 |---|---|
 | Name (as on cert) | Adam Orlando Pierce — string not directly verified against the cert image; `vetcert-sdvosb.md` records a VA↔SBA name-match gotcha on this exact string |
-| FAA Part 107 Certificate # | 5275329 |
+| FAA Part 107 Certificate # | 5275329 (kept as a constant; the letterhead no longer prints it, 2026-11-27) |
 | Certificate Issued | 2026-02-04 |
 | Recurrent currency due | Part 107 remote pilot certificates **do not expire**. Currency is maintained by 24-calendar-month recurrent training — see the row below |
 | Status | `{{STATUS}}` — ⛔ **BLOCKER 1. Do not fill.** See NEEDS ADAM |

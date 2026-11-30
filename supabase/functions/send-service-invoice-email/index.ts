@@ -90,7 +90,7 @@ const handler = async (req: Request): Promise<Response> => {
         <div style="max-width: 600px; margin: 0 auto; background-color: white;">
           <!-- Header -->
           <div style="background-color: #7c3aed; padding: 24px; text-align: center;">
-            <h1 style="color: white; margin: 0; font-size: 24px;">Faith & Harmony, LLC</h1>
+            <h1 style="color: white; margin: 0; font-size: 24px;">Faith and Harmony LLC</h1>
           </div>
           
           <!-- Content -->
@@ -170,7 +170,7 @@ const handler = async (req: Request): Promise<Response> => {
           <!-- Footer -->
           <div style="background-color: #f9fafb; padding: 24px; text-align: center; border-top: 1px solid #e5e7eb;">
             <p style="color: #6b7280; margin: 0; font-size: 14px;">
-              Faith & Harmony, LLC<br>
+              Faith and Harmony LLC<br>
               Virginia Beach, VA<br>
               info@faithandharmonyllc.com
             </p>
@@ -181,7 +181,7 @@ const handler = async (req: Request): Promise<Response> => {
     `;
 
     const emailResponse = await resend.emails.send({
-      from: "Faith & Harmony <invoices@faithandharmonyllc.com>",
+      from: "Faith and Harmony <invoices@faithandharmonyllc.com>",
       to: [customerEmail],
       subject: `Invoice ${invoice.invoice_number} - ${formatCurrency(invoice.total)} Due`,
       html: emailHtml,

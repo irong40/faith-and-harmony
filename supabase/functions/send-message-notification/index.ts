@@ -8,12 +8,12 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-// Faith & Harmony Branding - consistent with all emails
+// Faith and Harmony Branding - consistent with all emails
 const BRAND = {
   purple: "#2b0a3d",
   gold: "#dfae62",
   cream: "#eae3d9",
-  companyName: "Faith & Harmony LLC",
+  companyName: "Faith and Harmony LLC",
   tagline: "Rooted in Purpose. Driven by Service.",
   email: "info@faithandharmonyllc.com",
   website: "faithandharmonyllc.com",
@@ -87,7 +87,7 @@ serve(async (req: Request): Promise<Response> => {
     } else if (body.type === "admin_reply") {
       // Notify user about admin's reply
       emailTo = body.recipient_email || body.sender_email;
-      emailSubject = `Re: ${body.subject} - Faith & Harmony`;
+      emailSubject = `Re: ${body.subject} - Faith and Harmony`;
       emailHtml = `
         <!DOCTYPE html>
         <html>
@@ -146,7 +146,7 @@ serve(async (req: Request): Promise<Response> => {
     }
 
     const emailResponse = await resend.emails.send({
-      from: "Faith & Harmony <info@faithandharmonyllc.com>",
+      from: "Faith and Harmony <info@faithandharmonyllc.com>",
       to: [emailTo],
       subject: emailSubject,
       html: emailHtml,
