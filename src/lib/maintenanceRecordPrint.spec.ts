@@ -77,14 +77,12 @@ describe('buildMaintenanceRecordHtml', () => {
   it('letterhead names the legal entity Faith and Harmony LLC, not tagged DBA (the DBA is Sentinel Aerial Inspections)', () => {
     const html = buildMaintenanceRecordHtml(input([]));
     expect(html).toContain('<strong>Faith and Harmony LLC</strong>');
-    expect(html).not.toContain('Faith &amp; Harmony LLC (DBA)');
     expect(html).not.toMatch(/Harmony LLC \(DBA\)/);
   });
 
   it('writes the legal name Faith and Harmony LLC everywhere on the page, footer included, never with "&"', () => {
     const html = buildMaintenanceRecordHtml(input(Array.from({ length: 3 }, (_, i) => entry(i))));
-    expect(html).toContain('a DBA of Faith and Harmony LLC');
-    expect(html).not.toContain('Faith &amp; Harmony');
+    expect(html).toContain('a service line of Faith and Harmony LLC');
     expect(html).not.toMatch(/Faith\s*(&amp;|&#0*38;|&)\s*Harmony/i);
   });
 
