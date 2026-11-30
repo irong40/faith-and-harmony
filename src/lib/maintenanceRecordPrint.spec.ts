@@ -102,6 +102,17 @@ describe('buildMaintenanceRecordHtml', () => {
     expect(html).not.toContain('Reviewed against the source records');
   });
 
+  it('review line keeps its full wording, including the unknown-values sentence', () => {
+    const html = buildMaintenanceRecordHtml(input([]));
+    expect(html).toContain('Values not recorded are shown as "unknown" and were not estimated.');
+  });
+
+  it('footer right half: copyright year follows the generated date, and Generated date is kept', () => {
+    const html = buildMaintenanceRecordHtml({ ...input([]), generatedOn: '2027-03-09' });
+    expect(html).toContain('&copy; 2027 Faith and Harmony LLC. All rights reserved. &middot; Generated 2027-03-09');
+    expect(html).not.toContain('&copy; 2026');
+  });
+
   it('never claims certification, airworthiness or compliance outside the disclaimer', () => {
     const html = buildMaintenanceRecordHtml(input(Array.from({ length: 6 }, (_, i) => entry(i))));
     const rest = textOf(html).replace(NOT_A_CERTIFICATION, '').replace('Maintenance record, not a certification', '');
