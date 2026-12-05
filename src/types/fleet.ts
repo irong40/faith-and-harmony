@@ -103,6 +103,8 @@ export interface MaintenanceLogEntry {
   results?: string | null;
   performed_by_name?: string | null;
   evidence_url?: string | null;
+  /** Imported completion evidence, not an airframe issue or scheduling decision. */
+  airdata_imported?: boolean;
   open_issues?: string | null;
   next_due_flight_hours?: number | null;
   is_test?: boolean;

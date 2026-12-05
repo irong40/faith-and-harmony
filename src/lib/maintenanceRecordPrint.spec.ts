@@ -179,3 +179,27 @@ describe.skipIf(!out)('sample output (TEST data)', () => {
     }
   });
 });
+
+describe('AirData print history', () => {
+  it('prints the imported service without replacing the manual schedule', () => {
+    const at = '2026-11-01T12:00:00Z';
+    const manual = entry(0, {
+      maintenance_type: 'service', component_id: null, open_issues: 'TEST airframe issue',
+      performed_at: at, created_at: at, next_due_date: '2026-12-01', next_due_flight_hours: 10,
+    });
+    const imported = {
+      ...entry(1, {
+        maintenance_type: 'service', component_id: null, open_issues: null,
+        performed_at: at, created_at: '2026-11-04T12:00:00Z', description: 'AirData TEST service',
+        next_due_date: null, next_due_flight_hours: null,
+      }), airdata_imported: true,
+    };
+    const r = input([imported, manual]);
+    const html = buildMaintenanceRecordHtml(r);
+    expect(html).toContain('AirData TEST service');
+    expect(html).toContain('TEST airframe issue');
+    expect(html).toContain('not supplied by AirData');
+    expect.soft(nextDueItems(r).map((e) => e.id)).toEqual([manual.id]);
+    expect.soft(html).not.toContain(NO_NEXT_DUE);
+  });
+});

@@ -85,7 +85,7 @@ export function entriesInPeriod(input: MaintenanceRecordInput): MaintenanceLogEn
  * Next-due items across the aircraft's whole history (not only the period),
  * soonest date first. Only the newest entry per event type + component counts
  * (same rule as the quarterly view): a newer entry supersedes the older one's
- * schedule.
+ * schedule. AirData imports appear in dated history without replacing it.
  */
 export function nextDueItems(input: MaintenanceRecordInput): MaintenanceLogEntry[] {
   const { aircraft, entries, testBanner } = input;
@@ -179,7 +179,7 @@ export function buildMaintenanceRecordHtml(input: MaintenanceRecordInput): strin
           e.evidence_url ? `<br><em>Evidence:</em> ${escapeHtml(e.evidence_url)}` : ''
         }</td>
         <td>${esc(e.performed_by_name)}</td>
-        <td>${escapeHtml(orUnknown(e.open_issues ?? null, 'none recorded'))}</td>
+        <td>${e.airdata_imported ? 'not supplied by AirData' : escapeHtml(orUnknown(e.open_issues ?? null, 'none recorded'))}</td>
         <td>${formatNextDue({ next_due_date: e.next_due_date, next_due_flight_hours: e.next_due_flight_hours ?? null })}</td>
       </tr>`
         )
