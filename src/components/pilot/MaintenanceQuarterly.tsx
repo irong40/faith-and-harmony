@@ -4,6 +4,7 @@
 // counts as evidence that maintenance was done.
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { CalendarRange } from 'lucide-react';
+import AirDataMaintenanceImport from './AirDataMaintenanceImport';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -179,6 +180,8 @@ export default function MaintenanceQuarterly() {
           <p className="text-sm">No active aircraft on the fleet list.</p>
         )}
       </div>
+
+      <AirDataMaintenanceImport aircraft={aircraftQ.data ?? []} existing={logQ.data ?? []} blocked={!!loadError} />
 
       <Card className="mt-6">
         <CardHeader className="pb-2">

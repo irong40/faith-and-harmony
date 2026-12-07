@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "feat/airdata-maintenance-import": false } },
   "rewrites": [
     { "source": "/(.*)", "destination": "/index.html" }
   ],
