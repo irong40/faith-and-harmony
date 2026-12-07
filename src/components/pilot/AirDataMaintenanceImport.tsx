@@ -32,7 +32,10 @@ export default function AirDataMaintenanceImport({ aircraft, existing, blocked }
       if (error) throw error;
       return new Set((data ?? []).map((row) => row.id));
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['maintenance-log'] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['maintenance-log'] }),
+      qc.invalidateQueries({ queryKey: ['maintenance-log-all'] }),
+    ]),
   });
   const locked = busy || save.isPending;
   const unavailable = blocked || batteries.isLoading || !!batteries.error;
