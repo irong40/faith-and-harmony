@@ -16,7 +16,7 @@
   /* ─── Neutrals, tinted toward the purple brand hue for cohesion ─── */
   --fh-cream:        oklch(0.895 0.018 78);    /* warm near-white */
   --fh-cream-dim:    oklch(0.740 0.018 72);
-  --fh-slate:        oklch(0.460 0.035 296);
+  --fh-slate:        oklch(0.700 0.028 296);
   --fh-white:        oklch(0.985 0.002 78);
   --fh-bg-dark:      oklch(0.160 0.050 305);
   --fh-bg-darker:    oklch(0.120 0.045 305);
@@ -822,8 +822,13 @@
 .fh-legal ul { margin: 0 0 16px; padding-left: 22px; }
 .fh-legal li { margin: 0 0 8px; }
 .fh-legal li::marker { color: var(--fh-gold); }
-.fh-legal a { color: var(--fh-gold); text-decoration: none; }
-.fh-legal a:hover { text-decoration: underline; }
+.fh-legal a {
+  color: var(--fh-gold);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+}
+.fh-legal a:hover { text-decoration-thickness: 2px; }
 .fh-legal-note {
   margin-top: 44px;
   padding: 20px 24px;
