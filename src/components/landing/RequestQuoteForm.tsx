@@ -23,6 +23,18 @@ const JOB_TYPES: { value: string; label: string }[] = [
   { value: "mapping_ortho", label: "Mapping / orthomosaic" },
 ];
 
+// Company homepage only. Drone inquiries keep the OPORD path; everything else
+// goes to the inbox as a general inquiry, so no flight proposal is drafted.
+const SERVICE_LINES: { value: string; label: string }[] = [
+  { value: "", label: "Choose one" },
+  { value: "drone", label: "Drone services (Sentinel)" },
+  { value: "cybersecurity", label: "Cybersecurity" },
+  { value: "technology", label: "Business technology" },
+  { value: "contract_support", label: "Contract support" },
+  { value: "training", label: "Training and consulting" },
+  { value: "other", label: "Something else" },
+];
+
 const DELIVERABLES: { value: string; label: string; tip: string }[] = [
   { value: "Photos", label: "Photos", tip: "High-resolution aerial still images of your site, framed for clarity and ready to use or share." },
   { value: "Video", label: "Video", tip: "Smooth aerial video — flyovers and slow pans that show the full site and key features in motion." },
@@ -40,11 +52,13 @@ const REFERRALS: { value: string; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 
-const REQUIRED = ["full_name", "email", "phone", "location", "job_description"] as const;
+const REQUIRED_DRONE = ["full_name", "email", "phone", "location", "job_description"] as const;
+const REQUIRED_GENERAL = ["service_line", "full_name", "email", "job_description"] as const;
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const scrub = (v: string) => (v || "").trim().replace(/^("?Client Name"?|N\/A)$/i, "");
 
 interface FormState {
+  service_line: string;
   full_name: string;
   email: string;
   phone: string;
@@ -60,6 +74,7 @@ interface FormState {
 }
 
 const EMPTY: FormState = {
+  service_line: "",
   full_name: "", email: "", phone: "", company: "", job_description: "",
   job_type: "", location: "", acreage_or_size: "", target_date: "",
   airspace_known: "", referral_source: "", website_hp: "",
@@ -69,6 +84,8 @@ const EMPTY: FormState = {
 // fields, so the OPORD parser sees everything self-contained.
 function composeRawIntake(d: FormState, deliverables: string[]): string {
   const bits: string[] = [];
+  const service = SERVICE_LINES.find((o) => o.value && o.value === d.service_line);
+  if (service) bits.push(`Service: ${service.label}`);
   const contact = [d.full_name, d.company].filter(Boolean).join(", ");
   if (contact) bits.push(`Contact: ${contact}`);
   if (d.location) bits.push(`Location: ${d.location}`);
@@ -81,7 +98,7 @@ function composeRawIntake(d: FormState, deliverables: string[]): string {
   return d.job_description + meta;
 }
 
-export default function RequestQuoteForm() {
+export default function RequestQuoteForm({ allServices = false }: { allServices?: boolean }) {
   const [form, setForm] = useState<FormState>(EMPTY);
   const [deliverables, setDeliverables] = useState<string[]>([]);
   const [bad, setBad] = useState<Set<string>>(new Set());
@@ -98,6 +115,9 @@ export default function RequestQuoteForm() {
     }
     setUtm(out);
   }, []);
+
+  // /quote is the drone-only surface; the homepage asks which service first.
+  const isDrone = !allServices || form.service_line === "drone";
 
   const set = (k: keyof FormState, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -119,7 +139,7 @@ export default function RequestQuoteForm() {
     });
 
     const errs = new Set<string>();
-    for (const f of REQUIRED) if (!d[f]) errs.add(f);
+    for (const f of isDrone ? REQUIRED_DRONE : REQUIRED_GENERAL) if (!d[f]) errs.add(f);
     if (d.email && !isEmail(d.email)) errs.add("email");
     if (errs.size) {
       setBad(errs);
@@ -127,20 +147,28 @@ export default function RequestQuoteForm() {
     }
     setBad(new Set());
 
-    const raw_intake = composeRawIntake(d, deliverables);
+    if (!isDrone) {
+      // Drop drone answers left behind if the visitor switched services.
+      d.job_type = d.acreage_or_size = d.airspace_known = "";
+    }
+    const wanted = isDrone ? deliverables : [];
+    const serviceLabel = SERVICE_LINES.find((o) => o.value === d.service_line)?.label;
+    const raw_intake = composeRawIntake(d, wanted);
     const payload = {
       raw_intake,
-      source: "web_form",
+      // "web_form" is what the OPORD poller drafts from; "web" is a plain inquiry.
+      source: isDrone ? "web_form" : "web",
+      service_line: isDrone ? "drone" : d.service_line,
       full_name: d.full_name,
       email: d.email,
       phone: d.phone,
       company: d.company,
-      job_type: d.job_type,
+      job_type: isDrone ? d.job_type : serviceLabel,
       location: d.location,
       acreage_or_size: d.acreage_or_size,
       target_date: d.target_date || null,
       airspace_known: d.airspace_known,
-      deliverable_pref: deliverables,
+      deliverable_pref: wanted,
       referral_source: d.referral_source,
       ...utm,
     };
@@ -163,7 +191,7 @@ export default function RequestQuoteForm() {
     return (
       <div className="fh-quote-confirmation">
         <h3>REQUEST RECEIVED</h3>
-        <p>Thanks — we'll send a scoped proposal within one business day. Check your email for confirmation.</p>
+        <p>Thank you. We will reply within one business day. Check your email for confirmation.</p>
       </div>
     );
   }
@@ -172,6 +200,16 @@ export default function RequestQuoteForm() {
 
   return (
     <form className="fh-quote-form" onSubmit={handleSubmit} noValidate>
+      {allServices && (
+        <div className={fieldClass("service_line")}>
+          <label htmlFor="q-service">What do you need? <span className="fh-req">*</span></label>
+          <select id="q-service" value={form.service_line} onChange={(e) => set("service_line", e.target.value)}>
+            {SERVICE_LINES.map((o) => <option key={o.value || "none"} value={o.value}>{o.label}</option>)}
+          </select>
+          <span className="fh-field-err">Please choose a service.</span>
+        </div>
+      )}
+
       {/* A. Contact */}
       <div className="fh-quote-row">
         <div className={fieldClass("full_name")}>
@@ -189,13 +227,13 @@ export default function RequestQuoteForm() {
       </div>
       <div className="fh-quote-row">
         <div className={fieldClass("phone")}>
-          <label htmlFor="q-phone">Phone <span className="fh-req">*</span></label>
+          <label htmlFor="q-phone">Phone {isDrone && <span className="fh-req">*</span>}</label>
           <input id="q-phone" type="tel" autoComplete="tel" value={form.phone}
-            onChange={(e) => set("phone", e.target.value)} placeholder="Your phone number" />
+            onChange={(e) => set("phone", e.target.value)} placeholder={isDrone ? "Your phone number" : "Optional"} />
           <span className="fh-field-err">Please enter a phone number.</span>
         </div>
         <div className="fh-quote-field">
-          <label htmlFor="q-company">Company</label>
+          <label htmlFor="q-company">{allServices ? "Company or agency" : "Company"}</label>
           <input id="q-company" type="text" autoComplete="organization" value={form.company}
             onChange={(e) => set("company", e.target.value)} placeholder="Optional" />
         </div>
@@ -203,13 +241,34 @@ export default function RequestQuoteForm() {
 
       {/* B. The job */}
       <div className={fieldClass("job_description")}>
-        <label htmlFor="q-desc">Describe the job <span className="fh-req">*</span></label>
-        <div className="fh-quote-hint">Site, acreage, what you want captured, deadlines. The more detail, the faster we scope it.</div>
+        <label htmlFor="q-desc">{isDrone ? "Describe the job" : "Describe what you need"} <span className="fh-req">*</span></label>
+        <div className="fh-quote-hint">
+          {isDrone
+            ? "Site, acreage, what you want captured, deadlines. The more detail, the faster we scope it."
+            : "What the work is, when it is due, and the solicitation number if there is one."}
+        </div>
         <textarea id="q-desc" rows={5} maxLength={4000} value={form.job_description}
           onChange={(e) => set("job_description", e.target.value)}
-          placeholder="e.g. I need aerial photos of a warehouse roof near Norfolk base next Tuesday. Looking for an orthomosaic I can overlay parcel lines on." />
-        <span className="fh-field-err">Please describe the job.</span>
+          placeholder={isDrone
+            ? "e.g. I need aerial photos of a warehouse roof near Norfolk base next Tuesday. Looking for an orthomosaic I can overlay parcel lines on."
+            : ""} />
+        <span className="fh-field-err">{isDrone ? "Please describe the job." : "Please describe what you need."}</span>
       </div>
+      {!isDrone && (
+        <div className="fh-quote-row">
+          <div className="fh-quote-field">
+            <label htmlFor="q-loc">Location</label>
+            <input id="q-loc" type="text" value={form.location}
+              onChange={(e) => set("location", e.target.value)} placeholder="Optional" />
+          </div>
+          <div className="fh-quote-field">
+            <label htmlFor="q-date">Target date</label>
+            <input id="q-date" type="date" value={form.target_date}
+              onChange={(e) => set("target_date", e.target.value)} />
+          </div>
+        </div>
+      )}
+      {isDrone && (<>
       <div className="fh-quote-row">
         <div className="fh-quote-field">
           <label htmlFor="q-type">Job type</label>
@@ -259,6 +318,7 @@ export default function RequestQuoteForm() {
           ))}
         </div>
       </div>
+      </>)}
       <div className="fh-quote-field">
         <label htmlFor="q-ref">How did you find us?</label>
         <select id="q-ref" value={form.referral_source} onChange={(e) => set("referral_source", e.target.value)}>
@@ -282,7 +342,7 @@ export default function RequestQuoteForm() {
 
       <button type="submit" className="fh-btn fh-btn-primary" style={{ width: "100%", marginTop: 8 }}
         disabled={status === "submitting"}>
-        {status === "submitting" ? "SENDING…" : "REQUEST MY QUOTE"}
+        {status === "submitting" ? "SENDING…" : isDrone ? "REQUEST MY QUOTE" : "SEND REQUEST"}
       </button>
     </form>
   );

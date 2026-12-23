@@ -52,6 +52,11 @@ serve(async (req) => {
     const location = clean(body.location);
     const jobType = clean(body.job_type) ?? clean(body.service_type);
     const targetDate = isoDate(body.target_date) ?? isoDate(body.preferred_date);
+    // Anything but drone work is a Faith and Harmony LLC lead, not a Sentinel one.
+    const serviceLine = clean(body.service_line);
+    const isGeneral = serviceLine !== null && serviceLine !== "drone";
+    const brandSlug = isGeneral ? "fh" : "sai";
+    const siteName = isGeneral ? "Faith and Harmony LLC" : "Sentinel";
     const source = clean(body.source) ?? (body.raw_intake ? "web_form" : "web");
 
     // description is NOT NULL in quote_requests — always provide something.
@@ -88,7 +93,7 @@ serve(async (req) => {
         preferred_date: targetDate,
         source,
         status: "new",
-        brand_slug: "sai",
+        brand_slug: brandSlug,
         utm_source: clean(body.utm_source),
         utm_medium: clean(body.utm_medium),
         utm_campaign: clean(body.utm_campaign),
@@ -111,7 +116,7 @@ serve(async (req) => {
     // ── Notify the team (reply-to prospect) ─────────────────────────────────
     if (RESEND_API_KEY) {
       const resend = new Resend(RESEND_API_KEY);
-      const emailBody = `New quote request from the Sentinel website.
+      const emailBody = `New quote request from the ${siteName} website.
 
 Name: ${name}${company ? ` (${company})` : ""}
 Email: ${email}
@@ -127,7 +132,7 @@ Reply directly to this email to respond to the prospect.`;
 
       try {
         await resend.emails.send({
-          from: "Sentinel Aerial Inquiries <info@faithandharmonyllc.com>",
+          from: `${isGeneral ? "Faith and Harmony LLC" : "Sentinel Aerial"} Inquiries <info@faithandharmonyllc.com>`,
           to: ["info@faithandharmonyllc.com"],
           cc: ["draopierce@faithandharmonyllc.com"],
           replyTo: email,
@@ -167,7 +172,7 @@ Reply directly to this email to respond to the prospect.`;
             email,
             job_type: jobType,
             description,
-            brand_slug: "sai",
+            brand_slug: brandSlug,
           }),
         });
       } catch (confirmErr) {

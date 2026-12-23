@@ -1,122 +1,57 @@
-import { FAQ_ITEMS } from '@/components/landing/FAQSection';
+import { COMPANY } from '@/lib/companyFacts';
 
-const localBusinessSchema = {
+// Drone package prices and the drone FAQ live on sentinelaerialinspections.com.
+// This page describes the parent company, so its markup does too.
+const organizationSchema = {
   "@context": "https://schema.org",
-  "@type": "LocalBusiness",
-  "name": "Sentinel Aerial Inspections",
-  "alternateName": "Faith and Harmony LLC",
-  "description": "Veteran owned drone services company providing aerial photography, property inspections, and 3D photogrammetry in Hampton Roads VA and surrounding areas.",
-  "url": "https://sentinelaerialinspections.com",
+  "@type": "ProfessionalService",
+  "name": COMPANY.legalName,
+  "legalName": COMPANY.legalName,
+  "description": "Veteran-owned company providing drone services, cybersecurity, business technology, contract support, and training and consulting.",
+  "url": "https://www.faithandharmonyllc.com",
   "telephone": "+17578438772",
-  "email": "info@faithandharmonyllc.com",
-  "priceRange": "$$",
+  "email": COMPANY.email,
+  "foundingDate": "2025-05-22",
   "address": {
     "@type": "PostalAddress",
-    "addressLocality": "Virginia Beach",
+    "addressLocality": COMPANY.city,
     "addressRegion": "VA",
     "addressCountry": "US"
   },
-  "areaServed": [
-    "Virginia Beach, VA",
-    "Norfolk, VA",
-    "Chesapeake, VA",
-    "Portsmouth, VA",
-    "Newport News, VA",
-    "Hampton, VA",
-    "Suffolk, VA",
-    "Williamsburg, VA",
-    "Northern North Carolina"
+  "areaServed": ["Hampton Roads, VA", "Richmond, VA", "Outer Banks, NC"],
+  "identifier": [
+    { "@type": "PropertyValue", "propertyID": "UEI", "value": COMPANY.uei },
+    { "@type": "PropertyValue", "propertyID": "CAGE", "value": COMPANY.cage }
   ],
-  "hasCredential": [
-    "$1M Liability Insurance"
-  ],
-  "foundingDate": "2026",
+  "naics": COMPANY.naicsPrimary,
   "founder": {
     "@type": "Person",
     "name": "Dr. Adam Pierce",
-    "jobTitle": "Owner and Chief Pilot",
-    "hasCredential": {
-      "@type": "EducationalOccupationalCredential",
-      "name": "FAA Part 107 Remote Pilot Certificate",
-      "credentialCategory": "certificate",
-      "recognizedBy": { "@type": "GovernmentOrganization", "name": "Federal Aviation Administration" }
-    }
+    "jobTitle": "Owner"
+  },
+  "subOrganization": {
+    "@type": "LocalBusiness",
+    "name": "Sentinel Aerial Inspections",
+    "url": "https://sentinelaerialinspections.com"
+  },
+  "hasOfferCatalog": {
+    "@type": "OfferCatalog",
+    "name": "Services",
+    "itemListElement": [
+      "Drone services",
+      "Cybersecurity",
+      "Business technology",
+      "Contract support",
+      "Training and consulting"
+    ].map((name) => ({ "@type": "Offer", "itemOffered": { "@type": "Service", "name": name } }))
   }
 };
 
-const serviceSchema = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "Service",
-      "name": "Listing Pro Aerial Photography",
-      "description": "25 edited aerial photos, 60 second reel, 2D boundary overlay, 48 hour delivery.",
-      "provider": { "@type": "LocalBusiness", "name": "Sentinel Aerial Inspections" },
-      "offers": { "@type": "Offer", "price": "450", "priceCurrency": "USD" }
-    },
-    {
-      "@type": "Service",
-      "name": "Luxury Listing Aerial Photography",
-      "description": "40+ edited photos, 2 minute cinematic video, twilight shoot, 24 hour priority delivery.",
-      "provider": { "@type": "LocalBusiness", "name": "Sentinel Aerial Inspections" },
-      "offers": { "@type": "Offer", "price": "750", "priceCurrency": "USD" }
-    },
-    {
-      "@type": "Service",
-      "name": "Construction Progress Monitoring",
-      "description": "25 labeled photos, 4 short video clips, compass bearing shots, progress comparison ready, 48 hour delivery.",
-      "provider": { "@type": "LocalBusiness", "name": "Sentinel Aerial Inspections" },
-      "offers": { "@type": "Offer", "price": "450", "priceCurrency": "USD" }
-    },
-    {
-      "@type": "Service",
-      "name": "Commercial Marketing Package",
-      "description": "30+ edited photos, 90 second highlight video, property boundaries overlay, premium color grading, 48 hour delivery.",
-      "provider": { "@type": "LocalBusiness", "name": "Sentinel Aerial Inspections" },
-      "offers": { "@type": "Offer", "price": "850", "priceCurrency": "USD" }
-    },
-    {
-      "@type": "Service",
-      "name": "Roof and Facility Inspection",
-      "description": "Systematic roof inspection with grid photography and annotated report. Starting at $1,200.",
-      "provider": { "@type": "LocalBusiness", "name": "Sentinel Aerial Inspections" },
-      "offers": {
-        "@type": "Offer",
-        "priceCurrency": "USD",
-        "priceSpecification": { "@type": "PriceSpecification", "minPrice": "1200", "priceCurrency": "USD" }
-      }
-    }
-  ]
-};
-
 export default function LandingPageJsonLd() {
-  const faqSchema = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": FAQ_ITEMS.map((item) => ({
-      "@type": "Question",
-      "name": item.question,
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": item.answer,
-      },
-    })),
-  };
-
   return (
-    <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(localBusinessSchema) }}
-      />
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(serviceSchema) }}
-      />
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
-      />
-    </>
+    <script
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(organizationSchema) }}
+    />
   );
 }

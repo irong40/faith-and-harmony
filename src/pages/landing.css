@@ -133,7 +133,7 @@
 .fh-nav-links a:hover {
   color: var(--fh-gold);
 }
-.fh-nav-phone {
+.fh-nav-links .fh-nav-phone {
   color: var(--fh-gold);
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -165,28 +165,6 @@
   background: var(--fh-bg-dark);
   isolation: isolate;
 }
-/* Aerial banner — duotone, masked to the right so left text stays legible */
-.fh-hero::after {
-  content: '';
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 58%;
-  z-index: 0;
-  background:
-    linear-gradient(90deg, var(--fh-bg-dark) 0%, rgba(17, 8, 32, 0) 58%),
-    linear-gradient(0deg, var(--fh-bg-dark) 1%, rgba(17, 8, 32, 0) 36%),
-    linear-gradient(125deg,
-      color-mix(in oklch, var(--fh-purple) 82%, transparent),
-      color-mix(in oklch, var(--fh-purple-dark) 60%, transparent)),
-    url('/assets/landing/hero-banner.jpg');
-  background-size: cover;
-  background-position: right center;
-  background-repeat: no-repeat;
-  background-blend-mode: normal, normal, multiply, normal;
-  opacity: 0;
-  clip-path: inset(0 0 0 12%);
-  animation: heroReveal 1.4s var(--fh-ease-expo) 0.2s forwards;
-}
 .fh-hero-glow {
   position: absolute;
   top: -140px;
@@ -207,10 +185,6 @@
   z-index: 2;
   max-width: 660px;
 }
-@keyframes heroReveal {
-  from { opacity: 0; clip-path: inset(0 0 0 18%); transform: scale(1.04); }
-  to   { opacity: 1; clip-path: inset(0 0 0 0);   transform: scale(1); }
-}
 .fh-hero-title {
   font-family: var(--fh-font-display);
   font-size: clamp(56px, 11.5vw, 108px);
@@ -226,19 +200,12 @@
 .fh-hero-accent {
   color: var(--fh-gold);
   font-weight: 700;
-  font-size: 0.45em;
-  letter-spacing: 8px;
+  font-size: 0.36em;
+  line-height: 1.1;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
   display: block;
-  margin-top: 4px;
-}
-.fh-hero-subtitle {
-  margin-top: 20px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--fh-gold);
-  text-transform: uppercase;
-  letter-spacing: 5px;
-  animation: fadeUp 0.8s var(--fh-ease) 0.15s both;
+  margin-top: 12px;
 }
 .fh-hero-desc {
   margin-top: 20px;
@@ -258,6 +225,106 @@
 .fh-divider {
   display: none;
 }
+
+/* Hero: company name left, registration facts right */
+.fh-hero-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 72px;
+  align-items: end;
+}
+.fh-hero-panel {
+  border-top: 2px solid var(--fh-gold);
+  animation: fadeUp 0.8s var(--fh-ease) 0.35s both;
+}
+.fh-hero-panel dl { margin: 0; }
+.fh-hero-panel dl > div {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 16px;
+  align-items: baseline;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--fh-border);
+}
+.fh-hero-panel dt,
+.fh-gov-facts dt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fh-cream-dim);
+}
+.fh-hero-panel dd,
+.fh-gov-facts dd {
+  margin: 0;
+  font-size: 16px;
+  color: var(--fh-cream);
+  line-height: 1.6;
+}
+.fh-code { font-variant-numeric: tabular-nums; letter-spacing: 0.5px; }
+
+/* ─── Services ─── */
+.fh-services { margin-top: 48px; border-top: 1px solid var(--fh-border); }
+.fh-service {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr 1fr;
+  gap: 48px;
+  padding: 40px 0;
+  border-bottom: 1px solid var(--fh-border);
+}
+.fh-service-name {
+  font-family: var(--fh-font-display);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--fh-gold);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin: 0;
+}
+.fh-service-division { margin: 8px 0 0; font-size: 14px; color: var(--fh-cream-dim); }
+.fh-service-body p { margin: 0 0 16px; font-size: 16px; line-height: 1.7; color: var(--fh-cream); }
+.fh-service-link,
+.fh-about-text a {
+  color: var(--fh-gold);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.fh-service-link { font-size: 15px; font-weight: 600; }
+.fh-service-link:hover,
+.fh-about-text a:hover { color: var(--fh-gold-light); text-decoration-thickness: 2px; }
+.fh-service .fh-card-list { margin: 0; }
+
+/* ─── Government buyers ─── */
+.fh-gov-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1.45fr;
+  gap: 72px;
+  align-items: start;
+}
+.fh-gov-facts { margin: 0; border-top: 1px solid var(--fh-border); }
+.fh-gov-facts > div {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--fh-border);
+}
+
+/* ─── Founder credentials ─── */
+.fh-credentials { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--fh-border); }
+.fh-credentials li {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--fh-border);
+  font-size: 16px;
+  color: var(--fh-cream);
+}
+
+/* Section anchors clear the fixed nav; keyboard focus stays visible */
+.fh-landing section[id] { scroll-margin-top: 64px; }
+.fh-landing a:focus-visible,
+.fh-landing button:focus-visible { outline: 2px solid var(--fh-gold); outline-offset: 3px; }
 
 /* ─── Buttons ─── */
 .fh-btn {
@@ -309,39 +376,6 @@
   box-shadow: 0 4px 16px rgba(223, 174, 98, 0.2);
 }
 
-/* ─── Trust Bar ─── */
-.fh-trust {
-  background: var(--fh-purple-dark);
-  padding: 20px 0;
-  border-top: 1px solid rgba(223, 174, 98, 0.08);
-  border-bottom: 1px solid rgba(223, 174, 98, 0.08);
-}
-.fh-trust-inner {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 40px;
-}
-.fh-trust-badge {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fh-gold);
-  text-transform: uppercase;
-  letter-spacing: 3px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.fh-trust-badge::before {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  background: var(--fh-gold);
-  border-radius: 1px;
-  transform: rotate(45deg);
-}
-
 /* ─── Sections ─── */
 .fh-section {
   padding: 96px 0;
@@ -367,6 +401,7 @@
   color: var(--fh-cream);
   text-transform: uppercase;
   letter-spacing: 2px;
+  line-height: 1.05;
   margin: 0;
 }
 .fh-title-bar {
@@ -397,13 +432,6 @@
 .fh-section--centered .fh-section-subtitle { margin: 20px auto 0; }
 
 /* ─── Cards ─── */
-.fh-cards-grid {
-  display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  grid-template-rows: auto auto;
-  gap: 16px;
-  margin-top: 48px;
-}
 .fh-card {
   background: rgba(61, 21, 85, 0.35);
   border: 1px solid var(--fh-border);
@@ -418,28 +446,6 @@
   border-color: rgba(223, 174, 98, 0.3);
   transform: translateY(-3px);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2);
-}
-.fh-card-featured {
-  grid-row: 1 / 3;
-  border-color: rgba(223, 174, 98, 0.2);
-  background: linear-gradient(
-    165deg,
-    rgba(61, 21, 85, 0.5) 0%,
-    rgba(43, 10, 61, 0.6) 100%
-  );
-}
-.fh-card-badge {
-  display: inline-block;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 2px;
-  color: var(--fh-purple);
-  background: var(--fh-gold);
-  padding: 4px 12px;
-  border-radius: 3px;
-  margin-bottom: 16px;
-  width: fit-content;
 }
 .fh-card-title {
   font-family: var(--fh-font-display);
@@ -498,60 +504,6 @@
   color: var(--fh-cream);
   font-size: 18px;
 }
-.fh-about-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.fh-stat {
-  background: rgba(61, 21, 85, 0.3);
-  border: 1px solid var(--fh-border);
-  border-radius: 10px;
-  padding: 28px 20px;
-  text-align: center;
-  transition: border-color 0.3s var(--fh-ease);
-}
-.fh-stat:hover {
-  border-color: rgba(223, 174, 98, 0.25);
-}
-.fh-stat-value {
-  font-family: var(--fh-font-display);
-  font-size: 40px;
-  font-weight: 900;
-  color: var(--fh-gold);
-  line-height: 1;
-}
-.fh-stat-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--fh-cream-dim);
-  text-transform: uppercase;
-  letter-spacing: 2px;
-  margin-top: 8px;
-}
-
-/* ─── Service Area ─── */
-.fh-cities {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 36px;
-}
-.fh-city {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--fh-cream-dim);
-  padding: 8px 20px;
-  border: 1px solid var(--fh-border);
-  border-radius: 6px;
-  transition: border-color 0.25s var(--fh-ease), color 0.25s var(--fh-ease);
-}
-.fh-city:hover {
-  border-color: rgba(223, 174, 98, 0.3);
-  color: var(--fh-cream);
-}
-
 /* ─── Quote Form ─── */
 .fh-quote-form {
   max-width: 640px;
@@ -611,6 +563,8 @@
   background: var(--fh-purple-dark);
   color: var(--fh-cream);
 }
+.fh-quote-field input[type="date"] { color-scheme: dark; }
+.fh-section-subtitle a { color: var(--fh-gold); text-decoration: underline; text-underline-offset: 0.2em; }
 .fh-quote-field textarea {
   resize: vertical;
   min-height: 100px;
@@ -866,8 +820,7 @@
 
 /* ─── Mobile ─── */
 @media (max-width: 768px) {
-  .fh-nav-links a:not(.fh-nav-login),
-  .fh-nav-phone {
+  .fh-nav-links a:not(.fh-nav-login) {
     display: none;
   }
   .fh-hero {
@@ -880,12 +833,6 @@
     grid-template-columns: 1fr;
     gap: 40px;
   }
-  .fh-cards-grid {
-    grid-template-columns: 1fr;
-  }
-  .fh-card-featured {
-    grid-row: auto;
-  }
   .fh-section {
     padding: 72px 0;
   }
@@ -895,27 +842,19 @@
   .fh-footer-right {
     text-align: left;
   }
-  .fh-trust-inner {
-    gap: 20px;
+  .fh-hero-grid,
+  .fh-gov-grid,
+  .fh-service {
+    grid-template-columns: 1fr;
   }
-  .fh-trust-badge {
-    font-size: 11px;
-    letter-spacing: 2px;
-  }
-  /* Pull the hero image to a calmer band behind the text on small screens */
-  .fh-hero::after {
-    width: 100%;
-    background:
-      linear-gradient(180deg, var(--fh-bg-dark) 6%, rgba(17, 8, 32, 0.35) 45%, var(--fh-bg-dark) 94%),
-      linear-gradient(125deg,
-        color-mix(in oklch, var(--fh-purple) 84%, transparent),
-        color-mix(in oklch, var(--fh-purple-dark) 64%, transparent)),
-      url('/assets/landing/hero-banner.jpg');
-    background-size: cover;
-    background-position: center;
-    background-repeat: no-repeat;
-    background-blend-mode: normal, multiply, normal;
-  }
+  .fh-nav-logo { font-size: 19px; letter-spacing: 0.5px; }
+  .fh-nav-logo,
+  .fh-nav-login { white-space: nowrap; }
+  .fh-nav-login { padding: 7px 14px; }
+  .fh-hero-grid { gap: 48px; }
+  .fh-gov-grid { gap: 40px; }
+  .fh-service { gap: 16px; padding: 32px 0; }
+  .fh-gov-facts > div { grid-template-columns: 1fr; gap: 4px; }
 }
 
 /* ─── Reduced motion (a11y) ─── */
@@ -928,6 +867,5 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .fh-hero::after { opacity: 1; clip-path: none; transform: none; }
   .fh-title-bar { transform: scaleX(1); }
 }
