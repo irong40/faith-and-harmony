@@ -98,12 +98,21 @@ export default function LandingPage() {
               <a href="#government" className="fh-btn fh-btn-outline">Government Buyers</a>
             </div>
           </div>
-          <aside className="fh-hero-panel" aria-label="Company registration at a glance">
+          <aside className="fh-hero-panel" aria-label="Certifications and registration">
+            {/* Official SBA and Virginia SBSD artwork: scale in proportion, never recolor or crop.
+                SBA allows these icons on the company website, not in ads or on letterhead. */}
+            <div className="fh-certs">
+              <img src="/assets/landing/sba-sdvosb-certified.png" width={480} height={600}
+                alt="U.S. Small Business Administration: Service-Disabled Veteran-Owned Certified" />
+              <img src="/assets/landing/sba-vosb-certified.png" width={480} height={600}
+                alt="U.S. Small Business Administration: Veteran-Owned Certified" />
+              <img className="fh-cert-wide" src="/assets/landing/swam-certified.png" width={960} height={372}
+                alt="Certified SWaM by the Virginia Department of Small Business and Supplier Diversity" />
+            </div>
             <dl>
               <div><dt>UEI</dt><dd className="fh-code">{COMPANY.uei}</dd></div>
               <div><dt>CAGE</dt><dd className="fh-code">{COMPANY.cage}</dd></div>
-              <div><dt>Federal</dt><dd>SBA-certified SDVOSB</dd></div>
-              <div><dt>State</dt><dd>{COMPANY.swam}</dd></div>
+              <div><dt>SWaM</dt><dd className="fh-code">#845700</dd></div>
             </dl>
           </aside>
         </div>

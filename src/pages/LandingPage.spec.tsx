@@ -41,6 +41,14 @@ describe("Faith and Harmony homepage", () => {
   });
 });
 
+describe("certification badges", () => {
+  it("shows both SBA icons and the Virginia SWaM badge", () => {
+    page();
+    for (const alt of [/Service-Disabled Veteran-Owned Certified/, /Administration: Veteran-Owned Certified/, /Certified SWaM/])
+      expect(screen.getByAltText(alt)).toBeTruthy();
+  });
+});
+
 describe("homepage inquiry form", () => {
   it("sends a non-drone request as a general inquiry, never to the flight proposal queue", async () => {
     const f = stubFetch();
