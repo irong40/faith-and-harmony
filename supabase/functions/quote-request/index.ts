@@ -159,24 +159,51 @@ Reply directly to this email to respond to the prospect.`;
       });
       if (notifError) console.warn("Bell notification warning (non-fatal):", notifError.message);
 
-      try {
-        await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/quote-confirmation-email`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
-          },
-          body: JSON.stringify({
-            request_id: quoteRow.id,
-            name,
-            email,
-            job_type: jobType,
-            description,
-            brand_slug: brandSlug,
-          }),
-        });
-      } catch (confirmErr) {
-        console.warn("Confirmation email failed (non-fatal):", String(confirmErr));
+      if (isGeneral) {
+        // quote-confirmation-email is Sentinel branded, so general leads get
+        // their own plain reply. It repeats nothing the visitor typed.
+        if (RESEND_API_KEY) {
+          try {
+            const { error: replyErr } = await new Resend(RESEND_API_KEY).emails.send({
+              from: "Faith and Harmony LLC <info@faithandharmonyllc.com>",
+              to: [email],
+              reply_to: "info@faithandharmonyllc.com",
+              subject: "We received your request | Faith and Harmony LLC",
+              text: `Thank you for contacting Faith and Harmony LLC. We received your request and will reply within one business day.
+
+If you need to add anything, reply to this email or call 757.843.8772.
+
+Reference: ${String(quoteRow.id).slice(0, 8).toUpperCase()}
+
+Faith and Harmony LLC
+Chesapeake, Virginia
+faithandharmonyllc.com`,
+            });
+            if (replyErr) console.warn("General confirmation failed (non-fatal):", replyErr.message);
+          } catch (replyEx) {
+            console.warn("General confirmation failed (non-fatal):", String(replyEx));
+          }
+        }
+      } else {
+        try {
+          await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/quote-confirmation-email`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
+            },
+            body: JSON.stringify({
+              request_id: quoteRow.id,
+              name,
+              email,
+              job_type: jobType,
+              description,
+              brand_slug: "sai",
+            }),
+          });
+        } catch (confirmErr) {
+          console.warn("Confirmation email failed (non-fatal):", String(confirmErr));
+        }
       }
     }
 
