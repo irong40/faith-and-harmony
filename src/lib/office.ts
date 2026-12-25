@@ -221,7 +221,7 @@ export interface OfficeMarketplace {
   missions: OfficeMission[];
 }
 
-export type OfficeMessageKind = "answer" | "directive" | "release" | "interest" | "decline";
+export type OfficeMessageKind = "answer" | "directive" | "release" | "interest" | "decline" | "clear";
 
 export interface OfficeMessage {
   id: string;
@@ -570,6 +570,55 @@ export function splitMissions(missions: OfficeMission[], messages: OfficeMessage
   const lost = missions.filter((m) => m.status === "lost" || m.status === "rejected").sort(byMiles);
   const declined = missions.filter((m) => m.status === "declined" || pend(m)?.kind === "decline").sort(byMiles);
   return { open, waiting, award, lost, declined };
+}
+
+// ---------------------------------------------------------------- clear (2026-12-25)
+
+/**
+ * Paid and flown missions. The desktop refuses to clear these (marketplace.py
+ * PROTECTED), so the page does not offer the button either. 169802 stays
+ * visible while it is in QA.
+ */
+export const PROTECTED_MISSION_IDS: ReadonlySet<string> = new Set(["168637", "168933", "169802"]);
+
+/** FlyGuys capture dates are M/D/YY ("10/23/26"). Null when the text cannot be read. */
+export function captureDate(text: string | null | undefined): Date | null {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec((text ?? "").trim());
+  if (!m) return null;
+  const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  const d = new Date(year, Number(m[1]) - 1, Number(m[2]));
+  return d.getMonth() === Number(m[1]) - 1 && d.getDate() === Number(m[2]) ? d : null;
+}
+
+/** The capture day is before today. An unreadable date is never "past". */
+export function capturePassed(m: OfficeMission, now: Date = new Date()): boolean {
+  const d = captureDate(m.capture);
+  if (!d) return false;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return d.getTime() < today.getTime();
+}
+
+/** Clear works on a mission shown as interested, unknown or finished, never a protected one. */
+export function canClear(m: OfficeMission): boolean {
+  return (
+    !PROTECTED_MISSION_IDS.has(m.id) &&
+    (m.status === "interested" || m.status === "unknown" || m.status === "lost" || m.status === "rejected")
+  );
+}
+
+/** Missions the "Clear all past missions" button clears. */
+export function pastMissionIds(missions: OfficeMission[], now: Date = new Date()): string[] {
+  return missions.filter((m) => canClear(m) && capturePassed(m, now)).map((m) => m.id);
+}
+
+/** Ids named in any clear message, so a cleared mission leaves the list at once, before the next sync. */
+export function clearedIds(messages: OfficeMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const m of messages) {
+    if (m.kind !== "clear" || /^(REFUSED|FAILED)/.test(m.ledger_line ?? "")) continue;
+    for (const id of m.body.split(/[\s,]+/)) if (id) ids.add(id);
+  }
+  return ids;
 }
 
 export type MissionTab = "new" | "waiting" | "attention" | "declined" | "closed";

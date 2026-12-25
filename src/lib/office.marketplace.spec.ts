@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   airspaceTone,
+  canClear,
+  capturePassed,
+  clearedIds,
+  pastMissionIds,
   flyableNow,
   interestPending,
   missionStatusTone,
@@ -122,5 +126,47 @@ describe("splitMissions", () => {
 describe("missionStatusTone", () => {
   it("flags a possible award for attention", () => {
     expect(missionStatusTone("possible_award").tone).toBe("warn");
+  });
+});
+
+describe("clear helpers (2026-12-25)", () => {
+  const now = new Date(2026, 11, 25);
+  it("reads M/D/YY capture dates and never calls an unreadable one past", () => {
+    expect(capturePassed(mission("1", { capture: "10/23/26" }), now)).toBe(true);
+    expect(capturePassed(mission("2", { capture: "12/25/26" }), now)).toBe(false);
+    expect(capturePassed(mission("3", { capture: "12/26/26" }), now)).toBe(false);
+    expect(capturePassed(mission("4", { capture: "?" }), now)).toBe(false);
+    expect(capturePassed(mission("5", { capture: null }), now)).toBe(false);
+    expect(capturePassed(mission("6", { capture: "13/45/26" }), now)).toBe(false);
+  });
+  it("offers Clear only for interested, unknown and finished missions, never the paid and flown ones", () => {
+    expect(canClear(mission("1", { status: "interested" }))).toBe(true);
+    expect(canClear(mission("2", { status: "unknown" }))).toBe(true);
+    expect(canClear(mission("3", { status: "lost" }))).toBe(true);
+    expect(canClear(mission("4", { status: "open" }))).toBe(false);
+    expect(canClear(mission("5", { status: "possible_award" }))).toBe(false);
+    expect(canClear(mission("169802", { status: "interested" }))).toBe(false);
+    expect(canClear(mission("168637", { status: "lost" }))).toBe(false);
+  });
+  it("clear-all picks only clearable missions whose capture date has passed", () => {
+    const ids = pastMissionIds(
+      [
+        mission("1", { status: "interested", capture: "10/23/26" }),
+        mission("2", { status: "interested", capture: "12/30/26" }),
+        mission("3", { status: "open", capture: "10/23/26" }),
+        mission("169802", { status: "interested", capture: "10/23/26" }),
+        mission("5", { status: "unknown", capture: "bad" }),
+      ],
+      now
+    );
+    expect(ids).toEqual(["1"]);
+  });
+  it("hides ids from clear messages at once, but not from a refused one", () => {
+    const ids = clearedIds([
+      msg("1,2", { kind: "clear" }),
+      msg("3", { kind: "clear", ledger_line: "REFUSED: protected" }),
+      msg("4", { kind: "interest" }),
+    ]);
+    expect([...ids].sort()).toEqual(["1", "2"]);
   });
 });

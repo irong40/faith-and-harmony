@@ -390,6 +390,52 @@ describe("Office marketplace jobs", () => {
     expect(screen.getByText("167155")).toBeTruthy();
   });
 
+  it("shows a Clear button on interested, unknown and finished missions, and says it sends nothing to FlyGuys", () => {
+    officeState.data!.snapshot!.marketplace = {
+      status: "ok",
+      missions: [m("167155", { status: "interested" }), m("171386", { status: "unknown" })],
+    } as never;
+    renderOffice("marketplace");
+    fireEvent.click(screen.getByRole("tab", { name: /^Waiting on FlyGuys/ }));
+    expect(screen.getByText("Clearing changes our list only. Nothing is sent to FlyGuys.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear mission 167155" }));
+    expect(mutate.mock.calls[0][0]).toEqual({ kind: "clear", body: "167155" });
+  });
+
+  it("clears every past mission with one button and leaves a future one and a protected one", () => {
+    officeState.data!.snapshot!.marketplace = {
+      status: "ok",
+      missions: [
+        m("167155", { status: "interested", capture: "10/23/26" }),
+        m("171386", { status: "interested", capture: "10/24/26" }),
+        m("172283", { status: "interested", capture: "12/31/37" }),
+        m("169802", { status: "interested", capture: "10/23/26" }),
+      ],
+    } as never;
+    renderOffice("marketplace");
+    fireEvent.click(screen.getByRole("tab", { name: /^Waiting on FlyGuys/ }));
+    expect(screen.queryByRole("button", { name: "Clear mission 169802" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Clear all past missions \(2\)/ }));
+    expect(mutate.mock.calls[0][0]).toEqual({ kind: "clear", body: "167155,171386" });
+  });
+
+  it("drops a cleared mission from the list before the next sync", () => {
+    officeState.data!.snapshot!.marketplace = { status: "ok", missions: [m("167155", { status: "interested" })] } as never;
+    officeState.data!.messages = [{
+      id: "c1", created_at: iso(1), kind: "clear", digest_date: null, item: null,
+      body: "167155", picked_up_at: null, ledger_line: null,
+    }];
+    renderOffice("marketplace");
+    fireEvent.click(screen.getByRole("tab", { name: /^Waiting on FlyGuys/ }));
+    expect(screen.queryByText("167155")).toBeNull();
+  });
+
+  it("shows no Clear-all button on the New tab", () => {
+    officeState.data!.snapshot!.marketplace = { status: "ok", missions: [m("167155")] } as never;
+    renderOffice("marketplace");
+    expect(screen.queryByRole("button", { name: /Clear all past missions/ })).toBeNull();
+  });
+
   it("shows the full airspace screen text on every row, in every tab", () => {
     const text = "No authorization needed (Class G) (screen; re-check the real KML)";
     officeState.data!.snapshot!.marketplace = {
