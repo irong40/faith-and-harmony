@@ -26,6 +26,7 @@ import {
   DocumentTemplate 
 } from "@/hooks/useDocumentGenerator";
 import { formatDistanceToNow } from "date-fns";
+import { sentinelTemplates } from "@/lib/businessSide";
 
 const formatIcons: Record<string, typeof FileText> = {
   pdf: FileText,
@@ -190,12 +191,15 @@ export default function Documents() {
   const { data: templates, isLoading: templatesLoading } = useDocumentTemplates(selectedCategory);
   const { data: history, isLoading: historyLoading } = useDocumentHistory(20);
 
-  const filteredTemplates = templates?.filter(t => 
+  // Sentinel Documents page: the store and lodge templates stay on the F&H side.
+  const sentinelList = templates ? sentinelTemplates(templates) : undefined;
+
+  const filteredTemplates = sentinelList?.filter(t => 
     t.name.toLowerCase().includes(search.toLowerCase()) ||
     t.description?.toLowerCase().includes(search.toLowerCase())
   );
 
-  const categories = [...new Set(templates?.map(t => t.category) || [])];
+  const categories = [...new Set(sentinelList?.map(t => t.category) || [])];
 
   return (
     <PageShell
