@@ -1,0 +1,217 @@
+{
+  "synthetic": true,
+  "warning": "SYNTHETIC test data only. No real contract, account, balance or tax rate. tax_reserve_T is an illustrative amount, never a rate.",
+  "spec": "agent-office/reports/2026-12-24-fh-contracting-desk/cfo-owner-income.md sections E, F, F48/F51/F52",
+  "created": "2026-12-24",
+  "author": "finance-officer",
+  "conventions": {
+    "units": "USD",
+    "enterprise_formula": "B = U - K - H - T - L; low = min over weeks 1-13 of balance_w, where opening = U - H - T, cash out = each unique obligation_id at its due week, cash in = issued-invoice receipts shifted by receipt_delay_weeks (the +30-day stress, rounded up to whole weeks); S = max(0, B - (low - L)); safe_draw = max(0, B - S - M). Solvency F-1: U - D + other_assets >= unique obligations + other_liabilities; F-2: low - D >= 0",
+    "receipt_delay_weeks": 5,
+    "dedup": "obligation sets are keyed by obligation_id; a repeated id updates, never adds",
+    "unknown": "any input null => safe_draw 'Unknown', status 'HOLD'",
+    "draw_status": "PASS if requested <= safe_draw and F-1 and F-2 pass; DO NOT DRAW on any fail; HOLD on any Unknown or params_approved false; NO DRAW REQUESTED when requested is 0"
+  },
+  "cases": [
+    {
+      "id": "tv1",
+      "title": "Adam's case: $10,000 settled - $6,000 costs - $1,200 illustrative tax reserve - $1,000 floor = $1,800 ceiling",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": true,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3}
+        ],
+        "new_lines": [],
+        "earmarks": [],
+        "tax_reserve_T": 1200.00,
+        "floor_L": 1000.00,
+        "receipts": [],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 1800.00
+      },
+      "expected": {
+        "K": 6000.00, "H": 0.00, "B": 1800.00, "low_balance": 2800.00, "S": 0.00, "M": 0.00,
+        "safe_draw": 1800.00,
+        "solvency": {"assets_after": 8200.00, "liabilities": 6000.00, "F1": "PASS", "low_after_draw": 1000.00, "F2": "PASS"},
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "tv2",
+      "title": "A new $2,000 obligation due before the next receipt gives a $0 safe draw",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": true,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3}
+        ],
+        "new_lines": [
+          {"obligation_id": "SYN-PO-C", "amount": 2000.00, "due_week": 2}
+        ],
+        "earmarks": [],
+        "tax_reserve_T": 1200.00,
+        "floor_L": 1000.00,
+        "receipts": [
+          {"invoice_id": "SYN-INV-1", "amount": 3000.00, "terms_week": 4, "basis": "C"}
+        ],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 1800.00
+      },
+      "expected": {
+        "K": 8000.00, "H": 0.00, "B": -200.00, "low_balance": 800.00, "S": 0.00, "M": 0.00,
+        "safe_draw": 0.00,
+        "solvency": {"assets_after": 8200.00, "liabilities": 8000.00, "F1": "PASS", "low_after_draw": -1000.00, "F2": "FAIL"},
+        "status": "DO NOT DRAW"
+      }
+    },
+    {
+      "id": "tv3",
+      "title": "The same $2,000 (SYN-PO-B) arrives again as an AP bill and a forecast line: not deducted again, ceiling stays $1,800",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": true,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3}
+        ],
+        "new_lines": [
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3, "source": "AP bill SYN-BILL-7 raised against SYN-PO-B"},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3, "source": "contract SYN-001 F46 forecast line"}
+        ],
+        "earmarks": [],
+        "tax_reserve_T": 1200.00,
+        "floor_L": 1000.00,
+        "receipts": [],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 1800.00
+      },
+      "expected": {
+        "K": 6000.00, "H": 0.00, "B": 1800.00, "low_balance": 2800.00, "S": 0.00, "M": 0.00,
+        "safe_draw": 1800.00,
+        "solvency": {"assets_after": 8200.00, "liabilities": 6000.00, "F1": "PASS", "low_after_draw": 1000.00, "F2": "PASS"},
+        "status": "PASS"
+      }
+    },
+    {
+      "id": "tv4",
+      "title": "A missing term (signed rental with no rate stated) gives Unknown, never 0 and never a sum of the known lines",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": true,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3},
+          {"obligation_id": "SYN-RENT-1", "amount": null, "due_week": 4, "missing": "rental rate not stated in agreement"}
+        ],
+        "new_lines": [],
+        "earmarks": [],
+        "tax_reserve_T": 1200.00,
+        "floor_L": 1000.00,
+        "receipts": [],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 1800.00
+      },
+      "expected": {
+        "K": "Unknown", "safe_draw": "Unknown",
+        "unknown_causes": ["SYN-RENT-1 amount"],
+        "status": "HOLD"
+      }
+    },
+    {
+      "id": "tv4b",
+      "title": "Tax reserve method and floor not approved by Adam: the live desk shows Hold even though the arithmetic runs",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": false,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3}
+        ],
+        "new_lines": [],
+        "earmarks": [],
+        "tax_reserve_T": null,
+        "floor_L": null,
+        "receipts": [],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 1800.00
+      },
+      "expected": {
+        "safe_draw": "Unknown",
+        "unknown_causes": ["tax_reserve_T", "floor_L"],
+        "status": "HOLD"
+      }
+    },
+    {
+      "id": "tv6",
+      "title": "Request above the safe draw fails E even when solvency passes",
+      "kind": "enterprise",
+      "inputs": {
+        "params_approved": true,
+        "U": 10000.00,
+        "commitments": [
+          {"obligation_id": "SYN-PO-A", "amount": 4000.00, "due_week": 3},
+          {"obligation_id": "SYN-PO-B", "amount": 2000.00, "due_week": 3}
+        ],
+        "new_lines": [],
+        "earmarks": [],
+        "tax_reserve_T": 1200.00,
+        "floor_L": 1000.00,
+        "receipts": [],
+        "recurring_outflows_per_week": 0.00,
+        "beyond_13_weeks": [],
+        "other_assets": 0.00,
+        "other_liabilities": 0.00,
+        "requested_draw": 2000.00
+      },
+      "expected": {
+        "K": 6000.00, "B": 1800.00, "safe_draw": 1800.00,
+        "solvency": {"assets_after": 8000.00, "liabilities": 6000.00, "F1": "PASS", "low_after_draw": 800.00, "F2": "PASS"},
+        "status": "DO NOT DRAW"
+      }
+    },
+    {
+      "id": "tv5",
+      "title": "Receipt 30 days late changes peak outlay (contract-level F48, F51, F52)",
+      "kind": "contract_timeline",
+      "inputs": {
+        "events": [
+          {"day": 0, "amount": -6000.00, "what": "supplier payment SYN-PO-A/B", "basis": "A"},
+          {"day": 30, "amount": 10000.00, "what": "buyer receipt SYN-INV-1 (net 30)", "basis": "C", "cleared": false},
+          {"day": 45, "amount": -500.00, "what": "freight bill SYN-FRT-1", "basis": "C"}
+        ],
+        "stress_days": 30
+      },
+      "expected": {
+        "F48_base": 6000.00,
+        "F48_plus30": 6500.00,
+        "delta_F48": 500.00,
+        "F51_base_days": 30,
+        "F51_plus30_days": 60,
+        "most_negative_day_plus30": 45
+      }
+    }
+  ]
+}
