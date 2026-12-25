@@ -25,6 +25,7 @@ import {
   MessageSquare,
   Plane,
   Plus,
+  FileSignature,
   Radar,
   Route as RouteIcon,
   ScrollText,
@@ -117,6 +118,9 @@ const HOME: NavItem = { href: "/admin", label: "Dashboard", icon: LayoutDashboar
 // no sections, and it is where an admin lands after signing in.
 const OFFICE: NavItem = { href: "/admin/office", label: "Office", icon: Radar };
 
+// Contracts desk (PREVIEW, synthetic data). Top level, next to Office.
+const CONTRACTS: NavItem = { href: "/admin/contracts", label: "Contracts", icon: FileSignature };
+
 const SETTINGS_ITEMS: NavItem[] = [
   { href: "/admin/settings", label: "Integrations", icon: SettingsIcon },
   { href: "/admin/settings/pricing", label: "Pricing & Billing", icon: DollarSign },
@@ -192,6 +196,7 @@ export default function AdminNav() {
   // lit on every page in the portal.
   const homeActive = pathname === HOME.href;
   const officeActive = isPathActive(pathname, OFFICE.href);
+  const contractsActive = isPathActive(pathname, CONTRACTS.href);
   const settingsActive = pathname.startsWith("/admin/settings");
 
   // Radix does not close a Sheet when the router navigates underneath it.
@@ -274,6 +279,19 @@ export default function AdminNav() {
                   >
                     <OFFICE.icon className="h-4 w-4 shrink-0" />
                     {OFFICE.label}
+                  </Link>
+                  <Link
+                    to={CONTRACTS.href}
+                    className={cn(
+                      "mt-1 flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                      contractsActive
+                        ? "bg-primary text-primary-foreground"
+                        : "text-foreground hover:bg-accent"
+                    )}
+                    aria-current={contractsActive ? "page" : undefined}
+                  >
+                    <CONTRACTS.icon className="h-4 w-4 shrink-0" />
+                    {CONTRACTS.label}
                   </Link>
 
                   {AREAS.map((area) => {
@@ -374,6 +392,17 @@ export default function AdminNav() {
                 >
                   <OFFICE.icon className="h-4 w-4" />
                   {OFFICE.label}
+                </Button>
+              </Link>
+              <Link to={CONTRACTS.href}>
+                <Button
+                  variant={contractsActive ? "default" : "ghost"}
+                  size="sm"
+                  className="gap-1.5"
+                  aria-current={contractsActive ? "page" : undefined}
+                >
+                  <CONTRACTS.icon className="h-4 w-4" />
+                  {CONTRACTS.label}
                 </Button>
               </Link>
 

@@ -31,6 +31,9 @@ const Terms = lazy(() => import("./pages/Terms"));
 const AdminLayout = lazy(() => import("./pages/admin/AdminLayout"));
 const Dashboard = lazy(() => import("./pages/admin/Dashboard"));
 const Office = lazy(() => import("./pages/admin/Office"));
+const ContractsInbox = lazy(() => import("./pages/admin/contracts").then((m) => ({ default: m.ContractsInbox })));
+const ContractsDirectory = lazy(() => import("./pages/admin/contracts").then((m) => ({ default: m.ContractsDirectory })));
+const ContractsDetail = lazy(() => import("./pages/admin/contracts").then((m) => ({ default: m.ContractsDetail })));
 const ServiceRequests = lazy(() => import("./pages/admin/ServiceRequests"));
 const DroneJobs = lazy(() => import("./pages/admin/DroneJobs"));
 const DroneJobDetail = lazy(() => import("./pages/admin/DroneJobDetail"));
@@ -160,6 +163,11 @@ const App = () => (
                 {/* Office — the agent office: decisions, the team, the board.
                     Admin only, like everything under this shell. */}
                 <Route path="office" element={<Office />} />
+
+                {/* Contracts desk — PREVIEW (synthetic data, actions disabled). */}
+                <Route path="contracts" element={<ContractsInbox />} />
+                <Route path="contracts/directory" element={<ContractsDirectory />} />
+                <Route path="contracts/:opportunityId" element={<ContractsDetail />} />
 
                 {/* Pipeline — inbound demand */}
                 <Route path="pipeline" element={<Pipeline />} />

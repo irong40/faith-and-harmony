@@ -94,7 +94,6 @@ function splatOnto(prefix: string) {
 /** Retired path -> live path. Keep sorted by source for review sanity. */
 export const ADMIN_REDIRECTS: ReadonlyArray<AdminRedirect> = [
   // --- slice 2 wave A: cut modules -----------------------------------------
-  { from: "/admin/contracts", to: "/admin" },
   { from: "/admin/governance", to: "/admin" },
 
   // --- slice 2 wave B: dead-table pages ------------------------------------
