@@ -18,6 +18,7 @@ import {
   type Compliance,
   type SyntheticOpportunity,
 } from "./fixtures";
+import { OwnerIncomeCard, SafeDrawCard } from "./OwnerIncomeCards";
 
 const PURPLE = "#2B0A3D";
 const GOLD = "#DFAE62";
@@ -330,6 +331,10 @@ export function FinanceGate({ id }: { id: string }) {
         <span className="font-medium">Fail reasons:</span> {GATE_FAIL_REASONS.join("; ")} → Hold
       </p>
       <DisabledAction label="Re-run gate" note="finance-officer" />
+      <div className="grid gap-3 lg:grid-cols-2">
+        <OwnerIncomeCard />
+        <SafeDrawCard />
+      </div>
     </div>
   );
 }

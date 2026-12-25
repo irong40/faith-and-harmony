@@ -70,6 +70,32 @@ describe("Contracts desk preview", () => {
     expectEveryActionDisabled();
   });
 
+  it("finance gate: owner income and safe-draw cards on SYNTHETIC data, $0 safe draw, solvency shown, actions disabled", () => {
+    at("/admin/contracts/synthetic-0001?tab=finance");
+    const gate = screen.getByTestId("finance-gate");
+    expect(within(gate).getByText("Fail (Unknown)")).toBeTruthy();
+    const oi = within(gate).getByTestId("owner-income-card");
+    expect(within(oi).getAllByText(/SYNTHETIC/).length).toBeGreaterThan(0);
+    expect(within(oi).getByText("Blocked")).toBeTruthy();
+    expect(within(oi).getByTestId("owner-income-unknowns").textContent).toMatch(/tau not approved/);
+    const sd = within(gate).getByTestId("safe-draw-card");
+    expect(within(sd).getAllByText(/SYNTHETIC/).length).toBeGreaterThan(0);
+    expect(within(sd).getByTestId("safe-draw-status").textContent).toBe("DO NOT DRAW");
+    expect(within(sd).getByTestId("safe-draw-amount").textContent).toBe("$0.00");
+    expect(within(sd).getByTestId("solvency").textContent).toMatch(/13\.1-1035/);
+    expect(within(sd).getByTestId("solvency").textContent).toMatch(/F-2.*FAIL/);
+    expect(within(sd).getByText(/SYN-PO-B \(K\)/)).toBeTruthy();
+    for (const card of [oi, sd]) {
+      const buttons = within(card).getAllByRole("button");
+      expect(buttons.length).toBeGreaterThan(0);
+      for (const b of buttons) {
+        expect((b as HTMLButtonElement).disabled).toBe(true);
+        expect(b.textContent).toContain("preview: disabled");
+      }
+    }
+    expectEveryActionDisabled();
+  });
+
   it("documents: upload/download/send controls are disabled and invoice/PO are drafts", () => {
     at("/admin/contracts/synthetic-0001?tab=documents");
     expectEveryActionDisabled();
