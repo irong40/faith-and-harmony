@@ -187,24 +187,72 @@ export function rankByDeadline(rows: SyntheticOpportunity[]): SyntheticOpportuni
   });
 }
 
-function duplicateNoticeIds(rows: SyntheticOpportunity[]): Set<string> {
-  const byKey = new Map<string, string[]>();
+/**
+ * lifecycle.md section 7: flag, read-only, any two rows that share a non-null solicitation_number
+ * with a different notice_id. Returns the ids of the flagged rows.
+ */
+export function possibleDuplicates(rows: SyntheticOpportunity[]): Set<string> {
+  const bySol = new Map<string, SyntheticOpportunity[]>();
   for (const r of rows) {
-    const key = `${r.agency ?? ""}|${r.sub_agency ?? ""}|${r.naics_code ?? ""}|${r.psc_code ?? ""}`.toLowerCase();
-    byKey.set(key, [...(byKey.get(key) ?? []), r.id]);
+    const sol = r.solicitation_number?.trim();
+    if (!sol) continue;
+    bySol.set(sol, [...(bySol.get(sol) ?? []), r]);
   }
   const out = new Set<string>();
-  for (const ids of byKey.values()) if (ids.length > 1) ids.forEach((i) => out.add(i));
+  for (const group of bySol.values()) {
+    if (new Set(group.map((r) => r.notice_id)).size > 1) group.forEach((r) => out.add(r.id));
+  }
   return out;
+}
+
+/** Decision values lifecycle.md section 6 knows. Any other text is flagged and enters the inbox. */
+const KNOWN_DECISIONS = new Set(["SCREENED-OUT", "NEEDS_REVIEW", "BID", "TEAMING", "HELD", "NO-BID", "SUBMITTED", "CLOSED-NOT-SUBMITTED"]);
+
+/**
+ * lifecycle.md section 6: where a row's decision puts it. Only "decide" rows are listed in the CEO
+ * inbox; "hold" rows go to an On hold count; "screen" (no decision) means not yet screened.
+ */
+export function inboxBucket(decision: string | null): "decide" | "hold" | "screen" | "other" {
+  if (decision == null) return "screen";
+  if (decision === "HELD") return "hold";
+  if (decision === "NEEDS_REVIEW" || decision === "BID" || decision === "TEAMING" || !KNOWN_DECISIONS.has(decision)) return "decide";
+  return "other";
+}
+
+/** The detail page reads only synthetic fixtures today, so only those rows link to it. Real rows do not. */
+export function hasWorkspace(id: string): boolean {
+  return OPPORTUNITIES.some((o) => o.id === id) || awardedFor(id) != null;
+}
+
+/** Title of a bid row: a link only when the detail page can show the row; otherwise plain text with a note. */
+export function RowTitle({ id, title, className = "break-words font-semibold" }: { id: string; title: string; className?: string }) {
+  if (hasWorkspace(id)) {
+    return (
+      <Link to={`${FH_BASE}/${id}`} className={cn("hover:underline", className)}>
+        {title}
+      </Link>
+    );
+  }
+  return (
+    <span className={cn("block", className)}>
+      {title}{" "}
+      <span data-testid="no-workspace" className="text-xs font-normal text-muted-foreground">
+        (workspace not built for real rows yet)
+      </span>
+    </span>
+  );
 }
 
 export function ContractsInbox() {
   const live = useOpenBids();
-  const rows = rankByDeadline(live.rows);
-  const dupes = duplicateNoticeIds(rows);
+  const ready = !live.loading && !live.error;
+  const all = live.rows;
+  const rows = rankByDeadline(all.filter((r) => inboxBucket(r.decision) === "decide"));
+  const dupes = possibleDuplicates(all);
+  const listedDupes = rows.filter((r) => dupes.has(r.id)).length;
   const unknownDeadlines = rows.filter((r) => !r.response_deadline).length;
-  // A row needs a decision only when it has none yet (NO-BID, SCREENED-OUT etc. are decided).
-  const needsDecision = rows.filter((r) => r.decision == null).length;
+  const onHold = all.filter((r) => inboxBucket(r.decision) === "hold").length;
+  const waitingOnScreen = all.filter((r) => inboxBucket(r.decision) === "screen").length;
   const open = useOpenWorkspace();
   return (
     <PageShell
@@ -216,16 +264,20 @@ export function ContractsInbox() {
       <div className="space-y-4">
         <ReadOnlyBanner />
         <LoadState loading={live.loading} error={live.error} />
-        <div className="flex flex-wrap gap-2 text-sm" aria-label="Counts computed from the rows below">
-          <Badge variant="outline" data-testid="open-count">Open bids {rows.length}</Badge>
-          <Badge variant="outline" data-testid="needs-decision-count">Needs decision {needsDecision}</Badge>
-          <Badge variant="outline">Unknown deadline {unknownDeadlines}</Badge>
-          <Badge variant="outline">Possible duplicates {dupes.size}</Badge>
-        </div>
+        {ready && (
+          <div className="flex flex-wrap gap-2 text-sm" aria-label="Counts computed from the open bid rows read" data-testid="inbox-counts">
+            <Badge variant="outline" data-testid="open-count">Open bids {all.length}</Badge>
+            <Badge variant="outline" data-testid="needs-decision-count">Needs decision {rows.length}</Badge>
+            <Badge variant="outline" data-testid="on-hold-count">On hold {onHold}</Badge>
+            <Badge variant="outline" data-testid="waiting-on-screen-count">Waiting on screen {waitingOnScreen}</Badge>
+            <Badge variant="outline">Unknown deadline {unknownDeadlines}</Badge>
+            <Badge variant="outline" data-testid="duplicates-count">Possible duplicates {listedDupes}</Badge>
+          </div>
+        )}
         <ul className="space-y-3">
           {rows.map((r, i) => (
             <li key={r.id}>
-              <Card data-testid="inbox-row" className="cursor-pointer" onClick={open(r.id)}>
+              <Card data-testid="inbox-row" className={hasWorkspace(r.id) ? "cursor-pointer" : undefined} onClick={hasWorkspace(r.id) ? open(r.id) : undefined}>
                 <CardContent className="space-y-3 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -236,9 +288,7 @@ export function ContractsInbox() {
                       <p className="text-xs text-muted-foreground">
                         #{i + 1} · {r.notice_id} · {r.solicitation_number ?? "no solicitation #"} · {r.source}
                       </p>
-                      <Link to={`${FH_BASE}/${r.id}`} className="break-words font-semibold hover:underline">
-                        {r.title}
-                      </Link>
+                      <RowTitle id={r.id} title={r.title} />
                       <p className="text-sm text-muted-foreground">
                         {r.agency}
                         {r.sub_agency ? ` › ${r.sub_agency}` : ""}

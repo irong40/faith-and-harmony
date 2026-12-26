@@ -1,20 +1,22 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The inbox and All open bids read real rows through useOpenBids (SELECT only).
 // Here the hook returns the synthetic fixtures so the view tests stay offline.
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: () => { throw new Error("no live client in tests"); } } }));
+// `liveState` lets a test show the loading and error states, or feed real-shaped rows.
+const liveState = vi.hoisted(() => ({ current: null as null | { rows: unknown[]; loading: boolean; error: string | null } }));
 vi.mock("./realBids", async () => {
   const fx = await vi.importActual<typeof import("./fixtures")>("./fixtures");
   const real = await vi.importActual<typeof import("./realBids")>("./realBids");
-  return { ...real, useOpenBids: () => ({ rows: fx.ALL_OPEN_BIDS, loading: false, error: null }) };
+  return { ...real, useOpenBids: () => liveState.current ?? { rows: fx.ALL_OPEN_BIDS, loading: false, error: null } };
 });
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AllOpenBids, ContractsBoard, ContractsCalendar, ContractsDetail, ContractsDirectory, ContractsInbox, CorrespondenceIndex } from "./index";
 import FHLayout, { FH_MENU } from "../FHLayout";
 import { filterOpenBids } from "./FhPages";
-import { countdown, rankByDeadline } from "./ContractsViews";
-import { ALL_OPEN_BIDS, OPPORTUNITIES, isVeteranSetAside } from "./fixtures";
+import { countdown, inboxBucket, possibleDuplicates, rankByDeadline } from "./ContractsViews";
+import { ALL_OPEN_BIDS, OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
 
 function at(path: string) {
   return render(
@@ -45,12 +47,30 @@ function expectEveryActionDisabled() {
   }
 }
 
+/** A real-shaped row: uuid id, not in the synthetic fixtures. */
+const realRow = (n: number, over: Partial<SyntheticOpportunity> = {}): SyntheticOpportunity => ({
+  ...ALL_OPEN_BIDS[0],
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  notice_id: `real-notice-${n}`,
+  solicitation_number: `REAL-SOL-${n}`,
+  title: `Real-shaped bid ${n}`,
+  fh_number: null,
+  ...over,
+});
+
 describe("Contracts desk preview", () => {
-  it("inbox: shows every open row with the read-only banner and disables all four actions on every row", () => {
+  afterEach(() => {
+    liveState.current = null;
+  });
+
+  it("inbox: lists only rows that need the CEO (NEEDS_REVIEW, BID, TEAMING) with the read-only banner; all four actions disabled", () => {
     at("/fh/contracts");
     expect(screen.getByTestId("read-only-banner").textContent).toContain("Read-only preview of real CRM rows. No action is enabled.");
     const rows = screen.getAllByTestId("inbox-row");
-    expect(rows).toHaveLength(ALL_OPEN_BIDS.length);
+    const decide = ALL_OPEN_BIDS.filter((r) => ["NEEDS_REVIEW", "BID", "TEAMING"].includes(r.decision ?? ""));
+    expect(decide.length).toBeGreaterThan(0);
+    expect(decide.length).toBeLessThan(ALL_OPEN_BIDS.length);
+    expect(rows).toHaveLength(decide.length);
     for (const row of rows) {
       for (const name of ["Accept for pursuit", "Decline", "Source Vendor", "Hold"]) {
         const btn = within(row).getByRole("button", { name: new RegExp(name) });
@@ -60,12 +80,66 @@ describe("Contracts desk preview", () => {
     }
   });
 
-  it("inbox: 'Needs decision' counts only rows with no decision; 'Open bids' counts every open row", () => {
+  it("inbox counts follow lifecycle.md section 6: no decision is 'Waiting on screen', not 'Needs decision'", () => {
+    liveState.current = {
+      loading: false,
+      error: null,
+      rows: [
+        realRow(1, { decision: "NEEDS_REVIEW" }),
+        realRow(2, { decision: "BID" }),
+        realRow(3, { decision: "TEAMING" }),
+        realRow(4, { decision: "SOMETHING-NEW" }), // unknown value: flagged into the inbox
+        realRow(5, { decision: "HELD" }),
+        realRow(6, { decision: null }),
+        realRow(7, { decision: null }),
+        realRow(8, { decision: "SCREENED-OUT" }),
+        realRow(9, { decision: "NO-BID" }),
+      ],
+    };
     at("/fh/contracts");
-    const undecided = ALL_OPEN_BIDS.filter((r) => r.decision == null).length;
-    expect(undecided).toBeLessThan(ALL_OPEN_BIDS.length);
-    expect(screen.getByTestId("needs-decision-count").textContent).toBe(`Needs decision ${undecided}`);
-    expect(screen.getByTestId("open-count").textContent).toBe(`Open bids ${ALL_OPEN_BIDS.length}`);
+    expect(screen.getByTestId("open-count").textContent).toBe("Open bids 9");
+    expect(screen.getByTestId("needs-decision-count").textContent).toBe("Needs decision 4");
+    expect(screen.getByTestId("on-hold-count").textContent).toBe("On hold 1");
+    expect(screen.getByTestId("waiting-on-screen-count").textContent).toBe("Waiting on screen 2");
+    expect(screen.getAllByTestId("inbox-row")).toHaveLength(4);
+    expect(inboxBucket(null)).toBe("screen");
+    expect(inboxBucket("SCREENED-OUT")).toBe("other");
+  });
+
+  it("inbox and All open bids show no counts while loading or after a read error", () => {
+    for (const state of [
+      { rows: [], loading: true, error: null },
+      { rows: [], loading: false, error: "permission denied" },
+    ]) {
+      liveState.current = state;
+      for (const path of ["/fh/contracts", "/fh/contracts/bids"]) {
+        const { unmount, container } = at(path);
+        expect(screen.queryByTestId("open-count")).toBeNull();
+        expect(screen.queryByTestId("needs-decision-count")).toBeNull();
+        expect(screen.queryByTestId("inbox-counts")).toBeNull();
+        expect(container.textContent).not.toMatch(/Open bids 0|Needs decision 0|Showing 0 of 0/);
+        if (state.error) expect(screen.getByRole("alert").textContent).toContain("permission denied");
+        else expect(container.textContent).toContain("Reading bid rows");
+        unmount();
+      }
+    }
+  });
+
+  it("real rows (not in the fixtures) do not link to the synthetic detail page", () => {
+    liveState.current = { rows: [realRow(1, { decision: "BID" }), realRow(2, { decision: null })], loading: false, error: null };
+    for (const [path, testId] of [
+      ["/fh/contracts", "inbox-row"],
+      ["/fh/contracts/bids", "open-bid-row"],
+    ] as const) {
+      const { unmount } = at(path);
+      const row = screen.getAllByTestId(testId)[0];
+      expect(within(row).queryAllByRole("link").filter((a) => (a.getAttribute("href") ?? "").includes("/fh/contracts/0000"))).toHaveLength(0);
+      expect(within(row).getByTestId("no-workspace")).toBeTruthy();
+      fireEvent.click(row);
+      expect(screen.queryByText(/not found/i)).toBeNull();
+      expect(screen.getAllByTestId(testId).length).toBeGreaterThan(0);
+      unmount();
+    }
   });
 
   it("ranks by deadline with Unknown deadlines last, never 'now'", () => {
@@ -74,9 +148,21 @@ describe("Contracts desk preview", () => {
     expect(countdown(null)).toBe("Unknown: deadline");
   });
 
-  it("flags the re-posted notice as a possible duplicate", () => {
+  it("possible duplicates follow lifecycle.md section 7: shared non-null solicitation number, different notice id", () => {
+    const rows = [
+      realRow(1, { solicitation_number: "W912-26-Q-0001" }),
+      realRow(2, { solicitation_number: " W912-26-Q-0001 " }), // same number, other notice: flagged
+      realRow(3, { solicitation_number: null }),
+      realRow(4, { solicitation_number: null }), // both null: never flagged
+      realRow(5, { solicitation_number: "OTHER-1", notice_id: "same-notice" }),
+      realRow(6, { solicitation_number: "OTHER-1", notice_id: "same-notice" }), // same notice id: not a duplicate
+      realRow(7, { solicitation_number: "SOLO-1", agency: ALL_OPEN_BIDS[0].agency }), // same agency, own number: not flagged
+    ];
+    expect([...possibleDuplicates(rows)].sort()).toEqual([rows[0].id, rows[1].id].sort());
+    liveState.current = { rows: rows.map((r) => ({ ...r, decision: "BID" })), loading: false, error: null };
     at("/fh/contracts");
     expect(screen.getAllByText("possible duplicate").length).toBe(2);
+    expect(screen.getByTestId("duplicates-count").textContent).toBe("Possible duplicates 2");
   });
 
   it("detail: conflicting synthetic case is No-go, never green", () => {
@@ -149,9 +235,12 @@ describe("Contracts desk preview", () => {
   });
 
   it("FH numbers: shown on inbox cards for accepted contracts, unique, FH-YYYY-NNNN", () => {
-    at("/fh/contracts");
+    const { unmount } = at("/fh/contracts");
     const nums = screen.getAllByTestId("fh-number").map((n) => n.textContent);
     expect(nums).toEqual(expect.arrayContaining(["FH-2027-0001", "FH-2027-0002"]));
+    unmount();
+    // The inbox lists only rows that need the CEO; every open row, with or without an FH number, is on All open bids.
+    at("/fh/contracts/bids");
     expect(screen.getAllByTestId("fh-number-none").length).toBe(ALL_OPEN_BIDS.filter((o) => !o.fh_number).length);
     const all = ALL_OPEN_BIDS.map((o) => o.fh_number).filter(Boolean);
     expect(new Set(all).size).toBe(all.length);
@@ -174,7 +263,7 @@ describe("Contracts desk preview", () => {
     const vet = screen.getAllByTestId("open-bid-row");
     expect(vet).toHaveLength(ALL_OPEN_BIDS.filter((o) => isVeteranSetAside(o.set_aside)).length);
     for (const r of vet) expect(within(r).getByTestId("veteran-chip")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Undecided"));
+    fireEvent.click(screen.getByLabelText("Not yet screened"));
     const both = screen.getAllByTestId("open-bid-row");
     expect(both).toHaveLength(1);
     expect(within(both[0]).getByTestId("undecided-chip")).toBeTruthy();

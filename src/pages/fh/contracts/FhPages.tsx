@@ -1,11 +1,10 @@
 // F&H area pages: All open bids, Board, Calendar, Correspondence (PREVIEW, synthetic).
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { CalendarDays, FileText, KanbanSquare, Mail } from "lucide-react";
 import PageShell from "@/components/admin/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { FH_BASE } from "@/pages/fh/FHLayout";
-import { FhNumber, LoadState, Marks, ReadOnlyBanner, SyntheticBanner, Unknown, countdown, rankByDeadline, useOpenWorkspace } from "./ContractsViews";
+import { FhNumber, LoadState, Marks, ReadOnlyBanner, RowTitle, SyntheticBanner, Unknown, countdown, hasWorkspace, rankByDeadline, useOpenWorkspace } from "./ContractsViews";
 import { OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
 import { WORKSPACES, hasNewReply } from "./workspaceFixtures";
 import { useOpenBids } from "./realBids";
@@ -15,7 +14,7 @@ import { AWARDED, awardedFor, contractCalendar } from "./contractMgmt";
 const contractRow = (id: string) => OPPORTUNITIES.find((o) => o.id === id) ?? awardedFor(id)?.opp;
 const BOARD_ROWS = [...OPPORTUNITIES, ...AWARDED.map((c) => c.opp)];
 
-/** Filter the open bids: veteran set-aside only, undecided only, or both. */
+/** Filter the open bids: veteran set-aside only, not yet screened (no decision) only, or both. */
 export function filterOpenBids(rows: SyntheticOpportunity[], veteran: boolean, undecided: boolean): SyntheticOpportunity[] {
   return rows.filter((r) => (!veteran || isVeteranSetAside(r.set_aside)) && (!undecided || r.decision == null));
 }
@@ -27,6 +26,7 @@ export function AllOpenBids() {
   const live = useOpenBids();
   const all = live.rows.filter((r) => r.outcome === "pending");
   const rows = rankByDeadline(filterOpenBids(all, veteran, undecided));
+  const ready = !live.loading && !live.error;
   const toggle = (key: string, on: boolean) => {
     const next = new URLSearchParams(sp);
     if (on) next.set(key, "1");
@@ -46,30 +46,30 @@ export function AllOpenBids() {
           </label>
           <label className="flex min-h-11 items-center gap-2">
             <input type="checkbox" checked={undecided} onChange={(e) => toggle("undecided", e.target.checked)} />
-            Undecided
+            Not yet screened
           </label>
-          <Badge variant="outline" data-testid="open-count">
-            Showing {rows.length} of {all.length}
-          </Badge>
+          {ready && (
+            <Badge variant="outline" data-testid="open-count">
+              Showing {rows.length} of {all.length}
+            </Badge>
+          )}
         </div>
         <ul className="space-y-2">
           {rows.map((r) => (
             <li key={r.id}>
-              <Card data-testid="open-bid-row" className="cursor-pointer" onClick={open(r.id)}>
+              <Card data-testid="open-bid-row" className={hasWorkspace(r.id) ? "cursor-pointer" : undefined} onClick={hasWorkspace(r.id) ? open(r.id) : undefined}>
                 <CardContent className="flex flex-wrap items-start justify-between gap-2 p-3 text-sm">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <FhNumber value={r.fh_number} />
                       {isVeteranSetAside(r.set_aside) && <Badge data-testid="veteran-chip">veteran set-aside</Badge>}
-                      {r.decision == null && <Badge variant="outline" data-testid="undecided-chip">undecided</Badge>}
+                      {r.decision == null && <Badge variant="outline" data-testid="undecided-chip">not yet screened</Badge>}
                       <Marks id={r.id} />
                     </div>
-                    <Link to={`${FH_BASE}/${r.id}`} className="block break-words font-semibold hover:underline">
-                      {r.title}
-                    </Link>
+                    <RowTitle id={r.id} title={r.title} className="block break-words font-semibold" />
                     <p className="text-muted-foreground">
                       {r.agency} · Set-aside: {r.set_aside ?? <Unknown>Unknown: set-aside</Unknown>} · Decision:{" "}
-                      {r.decision ?? <Unknown>none yet</Unknown>}
+                      {r.decision ?? <Unknown>not yet screened</Unknown>}
                     </p>
                   </div>
                   <p className="text-right text-xs text-muted-foreground">{countdown(r.response_deadline)}</p>
