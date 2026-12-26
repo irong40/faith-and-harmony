@@ -1,11 +1,15 @@
 // PREVIEW ONLY. Contract workspace and correspondence fixtures. Every message,
 // person, address and file here is SYNTHETIC. No real mail is read or stored.
 
+import { AWARDED, contractOfficeDoing, contractYourPart } from "./contractMgmt";
+
 export interface YourPart {
   next: string;
   due: string | null; // ISO date
   document: string | null;
   button: string;
+  /** Tab in the workspace that shows the record. */
+  tab?: string;
 }
 
 export interface OfficeTask {
@@ -36,6 +40,8 @@ export interface Workspace {
   opportunityId: string;
   waitingOnYou: boolean;
   yourPart: YourPart | null;
+  /** Items after the next one, next due first. */
+  yourPartMore?: YourPart[];
   officeDoing: OfficeTask[];
   notes: string[];
   files: string[];
@@ -109,6 +115,14 @@ export const WORKSPACES: Workspace[] = [
     ],
     drafts: [],
   },
+  // Awarded contracts: both columns are worked out from the contract record, never typed in.
+  ...AWARDED.map((c): Workspace => {
+    const [next = null, ...more] = contractYourPart(c);
+    return {
+      opportunityId: c.opp.id, waitingOnYou: next != null, yourPart: next, yourPartMore: more, officeDoing: contractOfficeDoing(c),
+      notes: [], files: c.mods.map((m) => m.doc), correspondence: [], drafts: [],
+    };
+  }),
 ];
 
 export function workspaceFor(id: string): Workspace | undefined {

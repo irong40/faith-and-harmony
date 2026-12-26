@@ -9,6 +9,11 @@ import { FhNumber, LoadState, Marks, ReadOnlyBanner, SyntheticBanner, Unknown, c
 import { OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
 import { WORKSPACES, hasNewReply } from "./workspaceFixtures";
 import { useOpenBids } from "./realBids";
+import { AWARDED, awardedFor, contractCalendar } from "./contractMgmt";
+
+/** A contract by id, in pursuit or awarded. */
+const contractRow = (id: string) => OPPORTUNITIES.find((o) => o.id === id) ?? awardedFor(id)?.opp;
+const BOARD_ROWS = [...OPPORTUNITIES, ...AWARDED.map((c) => c.opp)];
 
 /** Filter the open bids: veteran set-aside only, undecided only, or both. */
 export function filterOpenBids(rows: SyntheticOpportunity[], veteran: boolean, undecided: boolean): SyntheticOpportunity[] {
@@ -81,7 +86,8 @@ export function AllOpenBids() {
 const STAGES: { key: string; label: string; test: (r: SyntheticOpportunity) => boolean }[] = [
   { key: "decide", label: "Needs decision", test: (r) => r.fh_number == null },
   { key: "pursuit", label: "In pursuit", test: (r) => r.fh_number != null && r.submitted_at == null },
-  { key: "submitted", label: "Submitted", test: (r) => r.submitted_at != null },
+  { key: "submitted", label: "Submitted", test: (r) => r.submitted_at != null && r.outcome !== "won" },
+  { key: "awarded", label: "Awarded", test: (r) => r.outcome === "won" },
 ];
 
 export function ContractsBoard() {
@@ -90,12 +96,12 @@ export function ContractsBoard() {
     <PageShell title="Board" description="Inbox contracts by stage. Click a card to open its workspace." icon={KanbanSquare} width="wide">
       <div className="space-y-4">
         <SyntheticBanner />
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
           {STAGES.map((st) => (
             <section key={st.key} className="rounded-md border p-2" aria-label={st.label}>
               <h2 className="mb-2 text-sm font-semibold">{st.label}</h2>
               <ul className="space-y-2">
-                {OPPORTUNITIES.filter(st.test).map((r) => (
+                {BOARD_ROWS.filter(st.test).map((r) => (
                   <li key={r.id}>
                     <Card data-testid="board-card" className="cursor-pointer" onClick={open(r.id)}>
                       <CardContent className="space-y-1 p-3 text-sm">
@@ -120,11 +126,13 @@ export function ContractsBoard() {
 export function ContractsCalendar() {
   const open = useOpenWorkspace();
   const entries = WORKSPACES.flatMap((w) => {
-    const opp = OPPORTUNITIES.find((o) => o.id === w.opportunityId);
+    const opp = contractRow(w.opportunityId);
+    const awarded = awardedFor(w.opportunityId);
     const items = [] as { id: string; date: string | null; what: string; who: string; fh: string | null }[];
-    if (w.yourPart) items.push({ id: w.opportunityId, date: w.yourPart.due, what: w.yourPart.next, who: "Adam", fh: opp?.fh_number ?? null });
+    for (const p of w.yourPart ? [w.yourPart, ...(w.yourPartMore ?? [])] : []) items.push({ id: w.opportunityId, date: p.due, what: p.next, who: "Adam", fh: opp?.fh_number ?? null });
     for (const t of w.officeDoing) items.push({ id: w.opportunityId, date: t.due, what: t.task, who: t.owner, fh: opp?.fh_number ?? null });
-    if (opp?.response_deadline) items.push({ id: opp.id, date: opp.response_deadline.slice(0, 10), what: "Response deadline", who: "buyer", fh: opp.fh_number });
+    if (awarded) for (const e of contractCalendar(awarded)) items.push({ id: awarded.opp.id, ...e, fh: awarded.opp.fh_number });
+    else if (opp?.response_deadline) items.push({ id: opp.id, date: opp.response_deadline.slice(0, 10), what: "Response deadline", who: "buyer", fh: opp.fh_number });
     return items;
   }).sort((a, b) => (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   return (
@@ -158,7 +166,7 @@ export function CorrespondenceIndex() {
         <SyntheticBanner />
         <ul className="space-y-2">
           {WORKSPACES.filter((w) => w.correspondence.length > 0).map((w) => {
-            const opp = OPPORTUNITIES.find((o) => o.id === w.opportunityId);
+            const opp = contractRow(w.opportunityId);
             const last = w.correspondence[w.correspondence.length - 1];
             return (
               <li key={w.opportunityId}>

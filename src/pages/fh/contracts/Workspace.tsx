@@ -1,14 +1,30 @@
 // Contract workspace pieces (PREVIEW, synthetic data, every action disabled).
 // Layout order: "Your part" first, "Office is doing" beside it, then the tabs.
+import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DisabledAction, Unknown } from "./ContractsViews";
-import { workspaceFor } from "./workspaceFixtures";
+import { FH_BASE } from "@/pages/fh/FHLayout";
+import { workspaceFor, type YourPart } from "./workspaceFixtures";
 
 function day(iso: string | null): string {
   if (!iso) return "Unknown: due date";
   const d = new Date(iso.length === 10 ? `${iso}T12:00:00Z` : iso);
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" });
+}
+
+function Part({ id, p, first }: { id: string; p: YourPart; first?: boolean }) {
+  return (
+    <div className="space-y-2" data-testid="your-part-item">
+      <p className="font-medium" data-testid={first ? "your-part-next" : undefined}>{p.next}</p>
+      <p>Due: {day(p.due)}</p>
+      <p>Document: {p.document ?? <Unknown>none</Unknown>}</p>
+      <div className="flex flex-wrap items-center gap-3">
+        <DisabledAction label={p.button} note="Adam only" />
+        {p.tab && <Link to={`${FH_BASE}/${id}?tab=${p.tab}`} className="py-2 underline underline-offset-2">See the record</Link>}
+      </div>
+    </div>
+  );
 }
 
 export function WorkspacePanel({ id }: { id: string }) {
@@ -22,10 +38,17 @@ export function WorkspacePanel({ id }: { id: string }) {
         <CardContent className="space-y-2 text-sm">
           {ws?.yourPart ? (
             <>
-              <p className="font-medium" data-testid="your-part-next">{ws.yourPart.next}</p>
-              <p>Due: {day(ws.yourPart.due)}</p>
-              <p>Document: {ws.yourPart.document ?? <Unknown>none</Unknown>}</p>
-              <DisabledAction label={ws.yourPart.button} note="Adam only" />
+              <Part id={id} p={ws.yourPart} first />
+              {ws.yourPartMore && ws.yourPartMore.length > 0 && (
+                <details className="border-t pt-2">
+                  <summary className="min-h-11 cursor-pointer py-2 font-medium" data-testid="your-part-more">
+                    {ws.yourPartMore.length} more for you, next due first
+                  </summary>
+                  <ul className="space-y-4 divide-y [&>li]:pt-3">
+                    {ws.yourPartMore.map((p) => <li key={p.next}><Part id={id} p={p} /></li>)}
+                  </ul>
+                </details>
+              )}
             </>
           ) : (
             <p className="text-muted-foreground">Nothing is waiting on you for this contract.</p>

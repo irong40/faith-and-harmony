@@ -23,6 +23,8 @@ import { FH_BASE } from "@/pages/fh/FHLayout";
 import { hasNewReply, workspaceFor } from "./workspaceFixtures";
 import { WorkspacePanel, CorrespondenceTab, NotesTab, FilesTab } from "./Workspace";
 import { READ_ONLY_BANNER, useOpenBids } from "./realBids";
+import { awardedFor, contractAsOf, type AwardedContract } from "./contractMgmt";
+import { AccountingNotice, ChangesTab, ClausesTab, DeliverablesTab, InvoicesTab, LinesTab, MGMT_TABS, OptionsTab, shortDay } from "./ContractMgmtTabs";
 
 const PURPLE = "#2B0A3D";
 const GOLD = "#DFAE62";
@@ -282,6 +284,7 @@ export function ContractsInbox() {
                       {r.ui_link ? <a href={r.ui_link} target="_blank" rel="noopener noreferrer">open</a> : <Unknown>Unknown: original link</Unknown>}
                     </span>
                   </div>
+                  <AccountingNotice type={r.contract_type} progressPayments={r.progress_payments} />
                   <ActionRow />
                 </CardContent>
               </Card>
@@ -426,7 +429,93 @@ function Documents({ id, fh }: { id: string; fh: string | null }) {
   );
 }
 
+/** Section picker: a select on a phone, tabs on a wider screen. */
+function SectionTabs({ id, tabs, tab, onPick }: { id: string; tabs: readonly (readonly [string, string])[]; tab: string; onPick: (t: string) => void }) {
+  return (
+    <>
+      <label className="block sm:hidden">
+        <span className="sr-only">Section</span>
+        <select className="min-h-11 w-full rounded-md border bg-background px-2 text-base" value={tab} onChange={(e) => onPick(e.target.value)}>
+          {tabs.map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="hidden flex-wrap gap-1 sm:flex" role="tablist">
+        {tabs.map(([k, l]) => (
+          <Link
+            key={k}
+            role="tab"
+            aria-selected={tab === k}
+            to={`${FH_BASE}/${id}?tab=${k}`}
+            className={cn("rounded-md px-3 py-1.5 text-sm", tab === k ? "font-semibold" : "text-muted-foreground")}
+            style={tab === k ? { backgroundColor: PURPLE, color: "#fff" } : undefined}
+          >
+            {l}
+          </Link>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function AwardedDetail({ c }: { c: AwardedContract }) {
+  const [sp, setSp] = useSearchParams();
+  const wanted = sp.get("tab");
+  const tab = MGMT_TABS.find(([k]) => k === wanted)?.[0] ?? "lines";
+  const now = contractAsOf(c);
+  const count = (s: string) => c.invoices.filter((i) => i.status === s).length;
+  const body = {
+    lines: <LinesTab c={c} />,
+    invoices: <InvoicesTab c={c} />,
+    clauses: <ClausesTab c={c} />,
+    deliverables: <DeliverablesTab c={c} />,
+    changes: <ChangesTab c={c} />,
+    options: <OptionsTab c={c} />,
+    correspondence: <CorrespondenceTab id={c.opp.id} />,
+    notes: <NotesTab id={c.opp.id} />,
+    files: <FilesTab id={c.opp.id} />,
+  }[tab];
+  return (
+    <PageShell
+      title={c.opp.title}
+      description={<>{c.opp.agency} · {c.instrument} · as of {shortDay(c.asOf)}</>}
+      icon={FileText}
+      width="wide"
+      breadcrumbs={[{ label: "Contracts", href: FH_BASE }, { label: c.instrument }]}
+    >
+      <div className="space-y-4">
+        <SyntheticBanner />
+        <div className="flex flex-wrap items-center gap-2" data-testid="detail-fh">
+          <FhNumber value={c.opp.fh_number} />
+          <Marks id={c.opp.id} />
+        </div>
+        <AccountingNotice type={c.type} progressPayments={c.progressPayments} />
+        <WorkspacePanel id={c.opp.id} />
+        <div className="flex flex-wrap gap-2 text-xs" aria-label="Status chips, kept separate">
+          <Badge variant="outline">Contract version {now.version}</Badge>
+          <Badge variant="outline">Funded {now.funded.toLocaleString("en-US", { style: "currency", currency: "USD" })}</Badge>
+          <Badge variant="outline">Period ends {shortDay(now.periodEnd)}</Badge>
+          {count("rejected") > 0 && <Badge variant="destructive">Invoices rejected: {count("rejected")}</Badge>}
+        </div>
+        <SectionTabs id={c.opp.id} tabs={MGMT_TABS} tab={tab} onPick={(t) => setSp({ tab: t })} />
+        <Card>
+          <CardContent className="p-4">{body}</CardContent>
+        </Card>
+      </div>
+    </PageShell>
+  );
+}
+
 export function ContractsDetail() {
+  const { opportunityId = "" } = useParams();
+  const awarded = awardedFor(opportunityId);
+  return awarded ? <AwardedDetail c={awarded} /> : <PursuitDetail />;
+}
+
+function PursuitDetail() {
   const { opportunityId = "" } = useParams();
   const [sp, setSp] = useSearchParams();
   const opp = OPPORTUNITIES.find((o) => o.id === opportunityId);
@@ -453,7 +542,14 @@ export function ContractsDetail() {
       case "files":
         return <FilesTab id={opp.id} />;
       case "pricing":
-        return <NoRecords>No bid price revision on record: Unknown. Supplier quote revision: none.</NoRecords>;
+        return (
+          <div className="space-y-2">
+            <NoRecords>No bid price revision on record: Unknown. Supplier quote revision: none.</NoRecords>
+            <Link className="text-sm underline underline-offset-2" to={`${FH_BASE}/search?any=1&q=${encodeURIComponent(opp.title.replace(/^SYNTHETIC: /, "").replace(/\(.*\)/, "").trim())}`}>
+              Past work like this
+            </Link>
+          </div>
+        );
       case "suppliers":
         return <NoRecords>No supplier quote revisions linked to this opportunity.</NoRecords>;
       default:
@@ -491,35 +587,9 @@ export function ContractsDetail() {
           <Badge variant="destructive">Gate: Fail (Unknown)</Badge>
           <Badge variant="destructive">Compliance: No-go</Badge>
         </div>
+        <AccountingNotice type={opp.contract_type} progressPayments={opp.progress_payments} />
         <ActionRow />
-        <label className="block sm:hidden">
-          <span className="sr-only">Section</span>
-          <select
-            className="min-h-11 w-full rounded-md border bg-background px-2 text-base"
-            value={tab}
-            onChange={(e) => setSp({ tab: e.target.value })}
-          >
-            {TABS.map(([k, l]) => (
-              <option key={k} value={k}>
-                {l}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="hidden flex-wrap gap-1 sm:flex" role="tablist">
-          {TABS.map(([k, l]) => (
-            <Link
-              key={k}
-              role="tab"
-              aria-selected={tab === k}
-              to={`${FH_BASE}/${opp.id}?tab=${k}`}
-              className={cn("rounded-md px-3 py-1.5 text-sm", tab === k ? "font-semibold" : "text-muted-foreground")}
-              style={tab === k ? { backgroundColor: PURPLE, color: "#fff" } : undefined}
-            >
-              {l}
-            </Link>
-          ))}
-        </div>
+        <SectionTabs id={opp.id} tabs={TABS} tab={tab} onPick={(t) => setSp({ tab: t })} />
         <Card>
           <CardContent className="p-4">{body}</CardContent>
         </Card>

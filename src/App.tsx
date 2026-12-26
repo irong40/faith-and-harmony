@@ -38,6 +38,7 @@ const AllOpenBids = lazy(() => import("./pages/fh/contracts").then((m) => ({ def
 const ContractsBoard = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsBoard })));
 const ContractsCalendar = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsCalendar })));
 const CorrespondenceIndex = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.CorrespondenceIndex })));
+const PastWork = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.PastWork })));
 const FHLayout = lazy(() => import("./pages/fh/FHLayout"));
 const ServiceRequests = lazy(() => import("./pages/admin/ServiceRequests"));
 const DroneJobs = lazy(() => import("./pages/admin/DroneJobs"));
@@ -169,6 +170,7 @@ const App = () => (
                 <Route path="contracts/calendar" element={<ContractsCalendar />} />
                 <Route path="contracts/correspondence" element={<CorrespondenceIndex />} />
                 <Route path="contracts/directory" element={<ContractsDirectory />} />
+                <Route path="contracts/search" element={<PastWork />} />
                 <Route path="contracts/:opportunityId" element={<ContractsDetail />} />
               </Route>
 

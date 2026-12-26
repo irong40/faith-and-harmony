@@ -3,6 +3,8 @@
 // real public.bd_opportunities columns (supabase/migrations/20260708120000).
 // Nothing here is read from, or written to, any database.
 
+import type { ContractType } from "./contractMgmt";
+
 export interface SyntheticOpportunity {
   id: string;
   notice_id: string;
@@ -28,6 +30,9 @@ export interface SyntheticOpportunity {
   submitted_at: string | null;
   /** FH job number, given only when Adam accepts the contract for pursuit. Unique, never reused. */
   fh_number: string | null;
+  /** Read from the solicitation. Missing means nobody has checked it yet. */
+  contract_type?: ContractType | null;
+  progress_payments?: boolean | null;
 }
 
 export const SYNTHETIC_LABEL = "SYNTHETIC, historical-style";
@@ -108,6 +113,8 @@ export const OPPORTUNITIES: SyntheticOpportunity[] = [
     outcome: "pending",
     submitted_at: null,
     fh_number: "FH-2027-0002",
+    contract_type: "firm_fixed_price",
+    progress_payments: false,
   },
 ];
 

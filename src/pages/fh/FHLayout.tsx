@@ -16,6 +16,7 @@ export const FH_MENU = [
   { to: `${FH_BASE}/calendar`, label: "Calendar" },
   { to: `${FH_BASE}/correspondence`, label: "Correspondence" },
   { to: `${FH_BASE}/directory`, label: "Directory" },
+  { to: `${FH_BASE}/search`, label: "Past work" },
 ] as const;
 
 export default function FHLayout() {
