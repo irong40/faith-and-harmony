@@ -1,4 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// The inbox and All open bids read real rows through useOpenBids (SELECT only).
+// Here the hook returns the synthetic fixtures so the view tests stay offline.
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: () => { throw new Error("no live client in tests"); } } }));
+vi.mock("./realBids", async () => {
+  const fx = await vi.importActual<typeof import("./fixtures")>("./fixtures");
+  const real = await vi.importActual<typeof import("./realBids")>("./realBids");
+  return { ...real, useOpenBids: () => ({ rows: fx.ALL_OPEN_BIDS, loading: false, error: null }) };
+});
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AllOpenBids, ContractsBoard, ContractsCalendar, ContractsDetail, ContractsDirectory, ContractsInbox, CorrespondenceIndex } from "./index";
@@ -37,11 +46,11 @@ function expectEveryActionDisabled() {
 }
 
 describe("Contracts desk preview", () => {
-  it("inbox: labels fixtures SYNTHETIC and disables all four actions on every row", () => {
+  it("inbox: shows every open row with the read-only banner and disables all four actions on every row", () => {
     at("/fh/contracts");
-    expect(screen.getAllByText(/SYNTHETIC/).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("read-only-banner").textContent).toContain("Read-only preview of real CRM rows. No action is enabled.");
     const rows = screen.getAllByTestId("inbox-row");
-    expect(rows).toHaveLength(OPPORTUNITIES.length);
+    expect(rows).toHaveLength(ALL_OPEN_BIDS.length);
     for (const row of rows) {
       for (const name of ["Accept for pursuit", "Decline", "Source Vendor", "Hold"]) {
         const btn = within(row).getByRole("button", { name: new RegExp(name) });
@@ -135,7 +144,7 @@ describe("Contracts desk preview", () => {
     at("/fh/contracts");
     const nums = screen.getAllByTestId("fh-number").map((n) => n.textContent);
     expect(nums).toEqual(expect.arrayContaining(["FH-2027-0001", "FH-2027-0002"]));
-    expect(screen.getAllByTestId("fh-number-none").length).toBe(1);
+    expect(screen.getAllByTestId("fh-number-none").length).toBe(ALL_OPEN_BIDS.filter((o) => !o.fh_number).length);
     const all = ALL_OPEN_BIDS.map((o) => o.fh_number).filter(Boolean);
     expect(new Set(all).size).toBe(all.length);
     for (const n of all) expect(n).toMatch(/^FH-\d{4}-\d{4}$/);

@@ -22,6 +22,7 @@ import { OwnerIncomeCard, SafeDrawCard } from "./OwnerIncomeCards";
 import { FH_BASE } from "@/pages/fh/FHLayout";
 import { hasNewReply, workspaceFor } from "./workspaceFixtures";
 import { WorkspacePanel, CorrespondenceTab, NotesTab, FilesTab } from "./Workspace";
+import { READ_ONLY_BANNER, useOpenBids } from "./realBids";
 
 const PURPLE = "#2B0A3D";
 const GOLD = "#DFAE62";
@@ -57,6 +58,30 @@ export function Unknown({ children }: { children: ReactNode }) {
       {children}
     </span>
   );
+}
+
+/** Banner for pages that show real CRM rows (read-only). */
+export function ReadOnlyBanner() {
+  return (
+    <div
+      role="note"
+      data-testid="read-only-banner"
+      className="rounded-md border-2 px-3 py-2 text-sm font-medium"
+      style={{ borderColor: PURPLE, backgroundColor: "#F6EEF9", color: PURPLE }}
+    >
+      <span className="mr-2 rounded px-1.5 py-0.5 text-xs font-bold" style={{ backgroundColor: GOLD, color: PURPLE }}>
+        READ-ONLY
+      </span>
+      {READ_ONLY_BANNER}
+    </div>
+  );
+}
+
+/** Loading / error line for the real-row pages. Never claims a count it did not read. */
+export function LoadState({ loading, error }: { loading: boolean; error: string | null }) {
+  if (loading) return <p className="text-sm text-muted-foreground">Reading bid rows…</p>;
+  if (error) return <p role="alert" className="text-sm text-destructive">Could not read bid rows: {error}</p>;
+  return null;
 }
 
 export function SyntheticBanner() {
@@ -172,7 +197,8 @@ function duplicateNoticeIds(rows: SyntheticOpportunity[]): Set<string> {
 }
 
 export function ContractsInbox() {
-  const rows = rankByDeadline(OPPORTUNITIES);
+  const live = useOpenBids();
+  const rows = rankByDeadline(live.rows);
   const dupes = duplicateNoticeIds(rows);
   const unknownDeadlines = rows.filter((r) => !r.response_deadline).length;
   const open = useOpenWorkspace();
@@ -184,7 +210,8 @@ export function ContractsInbox() {
       width="wide"
     >
       <div className="space-y-4">
-        <SyntheticBanner />
+        <ReadOnlyBanner />
+        <LoadState loading={live.loading} error={live.error} />
         <div className="flex flex-wrap gap-2 text-sm" aria-label="Counts computed from the rows below">
           <Badge variant="outline">Needs decision {rows.length}</Badge>
           <Badge variant="outline">Unknown deadline {unknownDeadlines}</Badge>

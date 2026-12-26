@@ -5,9 +5,10 @@ import PageShell from "@/components/admin/PageShell";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { FH_BASE } from "@/pages/fh/FHLayout";
-import { FhNumber, Marks, SyntheticBanner, Unknown, countdown, rankByDeadline, useOpenWorkspace } from "./ContractsViews";
-import { ALL_OPEN_BIDS, OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
+import { FhNumber, LoadState, Marks, ReadOnlyBanner, SyntheticBanner, Unknown, countdown, rankByDeadline, useOpenWorkspace } from "./ContractsViews";
+import { OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
 import { WORKSPACES, hasNewReply } from "./workspaceFixtures";
+import { useOpenBids } from "./realBids";
 
 /** Filter the open bids: veteran set-aside only, undecided only, or both. */
 export function filterOpenBids(rows: SyntheticOpportunity[], veteran: boolean, undecided: boolean): SyntheticOpportunity[] {
@@ -18,7 +19,9 @@ export function AllOpenBids() {
   const [sp, setSp] = useSearchParams();
   const veteran = sp.get("veteran") === "1";
   const undecided = sp.get("undecided") === "1";
-  const rows = rankByDeadline(filterOpenBids(ALL_OPEN_BIDS.filter((r) => r.outcome === "pending"), veteran, undecided));
+  const live = useOpenBids();
+  const all = live.rows.filter((r) => r.outcome === "pending");
+  const rows = rankByDeadline(filterOpenBids(all, veteran, undecided));
   const toggle = (key: string, on: boolean) => {
     const next = new URLSearchParams(sp);
     if (on) next.set(key, "1");
@@ -29,7 +32,8 @@ export function AllOpenBids() {
   return (
     <PageShell title="All open bids" description="Every open bid, decided or not, from the bid feed." icon={FileText} width="wide">
       <div className="space-y-4">
-        <SyntheticBanner />
+        <ReadOnlyBanner />
+        <LoadState loading={live.loading} error={live.error} />
         <div className="flex flex-wrap items-center gap-4 text-sm" role="group" aria-label="Filters">
           <label className="flex min-h-11 items-center gap-2">
             <input type="checkbox" checked={veteran} onChange={(e) => toggle("veteran", e.target.checked)} />
@@ -40,7 +44,7 @@ export function AllOpenBids() {
             Undecided
           </label>
           <Badge variant="outline" data-testid="open-count">
-            Showing {rows.length} of {ALL_OPEN_BIDS.length}
+            Showing {rows.length} of {all.length}
           </Badge>
         </div>
         <ul className="space-y-2">
