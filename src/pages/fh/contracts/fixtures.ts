@@ -26,6 +26,8 @@ export interface SyntheticOpportunity {
   rationale: string | null;
   outcome: "pending" | "won" | "lost" | "no-award";
   submitted_at: string | null;
+  /** FH job number, given only when Adam accepts the contract for pursuit. Unique, never reused. */
+  fh_number: string | null;
 }
 
 export const SYNTHETIC_LABEL = "SYNTHETIC, historical-style";
@@ -55,6 +57,7 @@ export const OPPORTUNITIES: SyntheticOpportunity[] = [
     rationale: "Synthetic rationale: fits product lane; submission method conflicts.",
     outcome: "pending",
     submitted_at: null,
+    fh_number: "FH-2027-0001",
   },
   {
     id: "synthetic-0002",
@@ -79,6 +82,7 @@ export const OPPORTUNITIES: SyntheticOpportunity[] = [
     rationale: null,
     outcome: "pending",
     submitted_at: null,
+    fh_number: null,
   },
   {
     id: "synthetic-0003",
@@ -103,8 +107,37 @@ export const OPPORTUNITIES: SyntheticOpportunity[] = [
     rationale: "Synthetic rationale.",
     outcome: "pending",
     submitted_at: null,
+    fh_number: "FH-2027-0002",
   },
 ];
+
+// Open bids from the synthetic bid feed that have not reached the CEO inbox yet.
+// Several have no decision; two carry a veteran set-aside. All SYNTHETIC.
+function feedRow(n: string, title: string, setAside: string | null, decision: string | null, deadline: string | null, naics: string, value: number | null): SyntheticOpportunity {
+  return {
+    id: `synthetic-${n}`, notice_id: `SYNTH-NOTICE-${n}`, source: "other", solicitation_number: `SYNTH-SOL-${n}`,
+    title: `SYNTHETIC: ${title}`, agency: "SYNTHETIC Agency C (not a real buyer)", sub_agency: null,
+    description: "Synthetic bid feed row. No real buyer or solicitation.", naics_code: naics, psc_code: null,
+    set_aside: setAside, estimated_value: value, response_deadline: deadline, posted_date: "2026-12-20",
+    place_city: null, place_state: "VA", ui_link: null, screen: decision ? "relevant" : null, decision,
+    rationale: null, outcome: "pending", submitted_at: null, fh_number: null,
+  };
+}
+
+export const FEED_OPEN_BIDS: SyntheticOpportunity[] = [
+  feedRow("0004", "Janitorial supplies, quarterly delivery", "SYNTHETIC Service-Disabled Veteran-Owned Small Business (SDVOSB) set-aside", null, "2027-01-12T20:00:00Z", "424130", 18000),
+  feedRow("0005", "Office furniture replacement", "SYNTHETIC Total Small Business set-aside", null, "2027-01-15T20:00:00Z", "337214", 30000),
+  feedRow("0006", "Safety vests and hard hats", "SYNTHETIC Veteran-Owned Small Business (VOSB) set-aside", "NO-BID", "2027-01-09T20:00:00Z", "339113", 9500),
+  feedRow("0007", "Printer toner, blanket order", null, null, null, "424120", null),
+];
+
+/** Every open bid: the CEO inbox rows plus feed rows with no decision yet. */
+export const ALL_OPEN_BIDS: SyntheticOpportunity[] = [...OPPORTUNITIES, ...FEED_OPEN_BIDS];
+
+/** Veteran set-aside test on the notice's set-aside text (SDVOSB, VOSB, SAM codes SDVOSBC/VSA/VSS). */
+export function isVeteranSetAside(setAside: string | null): boolean {
+  return setAside != null && /\b(sdvosbc?|vosb|vsa|vss)\b|veteran/i.test(setAside);
+}
 
 export type Compliance = "compliant" | "partial" | "non_compliant" | "not_addressed" | "unknown" | "blocked" | "clarification";
 

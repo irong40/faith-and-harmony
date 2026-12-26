@@ -76,6 +76,7 @@ const CASES: Array<{
 }> = [
   { source: "/admin/accessories", from: "/admin/accessories", pathname: "/admin/settings/accessories" },
   { source: "/admin/call-logs", from: "/admin/call-logs", pathname: "/admin/pipeline/leads", search: "?tab=calls" },
+  { source: "/admin/contracts", from: "/admin/contracts", pathname: "/admin" },
   { source: "/admin/dashboard", from: "/admin/dashboard", pathname: "/admin" },
   { source: "/admin/drone-jobs/*", from: "/admin/drone-jobs", pathname: "/admin/missions" },
   { source: "/admin/governance", from: "/admin/governance", pathname: "/admin" },

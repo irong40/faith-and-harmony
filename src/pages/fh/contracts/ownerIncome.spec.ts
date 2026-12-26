@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const HERE = join(process.cwd(), "src/pages/admin/contracts");
+const HERE = join(process.cwd(), "src/pages/fh/contracts");
 import { describe, expect, it } from "vitest";
 import {
   UNKNOWN,

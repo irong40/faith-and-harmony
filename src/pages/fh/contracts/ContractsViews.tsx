@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { FileText, Users } from "lucide-react";
 import PageShell from "@/components/admin/PageShell";
 import { EmptyState } from "@/components/admin/PageState";
@@ -19,6 +19,9 @@ import {
   type SyntheticOpportunity,
 } from "./fixtures";
 import { OwnerIncomeCard, SafeDrawCard } from "./OwnerIncomeCards";
+import { FH_BASE } from "@/pages/fh/FHLayout";
+import { hasNewReply, workspaceFor } from "./workspaceFixtures";
+import { WorkspacePanel, CorrespondenceTab, NotesTab, FilesTab } from "./Workspace";
 
 const PURPLE = "#2B0A3D";
 const GOLD = "#DFAE62";
@@ -84,6 +87,48 @@ export function DisabledAction({ label, note }: { label: string; note?: string }
   );
 }
 
+/** FH job number chip. Shown wherever an FH contract appears; null means not accepted for pursuit yet. */
+export function FhNumber({ value }: { value: string | null }) {
+  return value ? (
+    <Badge data-testid="fh-number" className="font-mono" style={{ backgroundColor: GOLD, color: PURPLE }}>
+      {value}
+    </Badge>
+  ) : (
+    <Badge variant="outline" data-testid="fh-number-none" className="text-muted-foreground">
+      FH number on accept
+    </Badge>
+  );
+}
+
+/** "waiting on you" and "new reply" marks, computed from the workspace fixture. */
+export function Marks({ id }: { id: string }) {
+  const ws = workspaceFor(id);
+  return (
+    <>
+      {ws?.waitingOnYou && (
+        <Badge data-testid="mark-waiting" style={{ backgroundColor: PURPLE, color: "#fff" }}>
+          waiting on you
+        </Badge>
+      )}
+      {hasNewReply(id) && (
+        <Badge data-testid="mark-new-reply" variant="secondary">
+          new reply
+        </Badge>
+      )}
+    </>
+  );
+}
+
+/** Clicking anywhere on a row or card opens the workspace; buttons and links keep their own behaviour. */
+export function useOpenWorkspace() {
+  const navigate = useNavigate();
+  return (id: string, tab?: string) => (e: { target: EventTarget | null }) => {
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button, a, select, input")) return;
+    navigate(`${FH_BASE}/${id}${tab ? `?tab=${tab}` : ""}`);
+  };
+}
+
 const STATUS_TONE: Record<Compliance, string> = {
   compliant: "bg-green-100 text-green-900",
   partial: "bg-amber-100 text-amber-900",
@@ -93,24 +138,6 @@ const STATUS_TONE: Record<Compliance, string> = {
   blocked: "bg-red-100 text-red-900",
   clarification: "bg-amber-100 text-amber-900",
 };
-
-function ContractsTabs({ current }: { current: "inbox" | "directory" }) {
-  const item = (to: string, label: string, on: boolean) => (
-    <Link
-      to={to}
-      className={cn("rounded-md px-3 py-2 text-sm", on ? "font-semibold" : "text-muted-foreground")}
-      style={on ? { backgroundColor: PURPLE, color: "#fff" } : undefined}
-    >
-      {label}
-    </Link>
-  );
-  return (
-    <nav aria-label="Contracts desk" className="flex flex-wrap gap-1">
-      {item("/admin/contracts", "CEO inbox", current === "inbox")}
-      {item("/admin/contracts/directory", "Directory", current === "directory")}
-    </nav>
-  );
-}
 
 function ActionRow() {
   return (
@@ -148,13 +175,13 @@ export function ContractsInbox() {
   const rows = rankByDeadline(OPPORTUNITIES);
   const dupes = duplicateNoticeIds(rows);
   const unknownDeadlines = rows.filter((r) => !r.response_deadline).length;
+  const open = useOpenWorkspace();
   return (
     <PageShell
-      title="Contracts"
+      title="Contracts inbox"
       description="CEO inbox: ranked opportunities and the call each one needs."
       icon={FileText}
       width="wide"
-      toolbar={<ContractsTabs current="inbox" />}
     >
       <div className="space-y-4">
         <SyntheticBanner />
@@ -166,14 +193,18 @@ export function ContractsInbox() {
         <ul className="space-y-3">
           {rows.map((r, i) => (
             <li key={r.id}>
-              <Card data-testid="inbox-row">
+              <Card data-testid="inbox-row" className="cursor-pointer" onClick={open(r.id)}>
                 <CardContent className="space-y-3 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
+                        <FhNumber value={r.fh_number} />
+                        <Marks id={r.id} />
+                      </div>
                       <p className="text-xs text-muted-foreground">
                         #{i + 1} · {r.notice_id} · {r.solicitation_number ?? "no solicitation #"} · {r.source}
                       </p>
-                      <Link to={`/admin/contracts/${r.id}`} className="break-words font-semibold hover:underline">
+                      <Link to={`${FH_BASE}/${r.id}`} className="break-words font-semibold hover:underline">
                         {r.title}
                       </Link>
                       <p className="text-sm text-muted-foreground">
@@ -239,6 +270,9 @@ const TABS = [
   ["suppliers", "Suppliers"],
   ["finance", "Finance gate"],
   ["documents", "Documents"],
+  ["correspondence", "Correspondence"],
+  ["notes", "Notes"],
+  ["files", "Files"],
 ] as const;
 
 function NoRecords({ children }: { children: ReactNode }) {
@@ -339,15 +373,16 @@ export function FinanceGate({ id }: { id: string }) {
   );
 }
 
-function Documents({ id }: { id: string }) {
+function Documents({ id, fh }: { id: string; fh: string | null }) {
   if (id !== "synthetic-0001") return <NoRecords>No documents on record.</NoRecords>;
+  const tag = fh ?? "FH number on accept";
   return (
-    <div className="space-y-2 text-sm">
+    <div className="space-y-2 text-sm" data-testid="documents">
       <ul className="space-y-1">
-        <li>Capability statement · Faith and Harmony LLC master, Dec 24 2026 · status: draft (synthetic row)</li>
-        <li>Bid packet · no revision yet</li>
-        <li>Invoice draft · none · <Badge variant="outline">DRAFT — renderer not verified</Badge></li>
-        <li>Supplier PO draft · none · <Badge variant="outline">DRAFT — renderer not verified</Badge></li>
+        <li>Capability statement · Faith and Harmony LLC master, Dec 24 2026 · {tag} · status: draft (synthetic row)</li>
+        <li>Bid packet · {tag} · no revision yet</li>
+        <li data-testid="invoice-draft">Invoice draft · {tag} · none · <Badge variant="outline">DRAFT — renderer not verified</Badge></li>
+        <li data-testid="po-draft">Supplier PO draft · {tag} · none · <Badge variant="outline">DRAFT — renderer not verified</Badge></li>
         <li>W-9, bank letter, signature · <Unknown>restricted: Adam</Unknown></li>
       </ul>
       <div className="flex flex-wrap gap-2">
@@ -368,7 +403,7 @@ export function ContractsDetail() {
   const tab = (sp.get("tab") ?? "requirements") as (typeof TABS)[number][0];
   if (!opp) {
     return (
-      <PageShell title="Contracts" icon={FileText} width="wide" toolbar={<ContractsTabs current="inbox" />}>
+      <PageShell title="Contracts" icon={FileText} width="wide">
         <EmptyState title="Opportunity not found" description={`No opportunity "${opportunityId}" in the preview.`} />
       </PageShell>
     );
@@ -380,7 +415,13 @@ export function ContractsDetail() {
       case "finance":
         return <FinanceGate id={opp.id} />;
       case "documents":
-        return <Documents id={opp.id} />;
+        return <Documents id={opp.id} fh={opp.fh_number} />;
+      case "correspondence":
+        return <CorrespondenceTab id={opp.id} />;
+      case "notes":
+        return <NotesTab id={opp.id} />;
+      case "files":
+        return <FilesTab id={opp.id} />;
       case "pricing":
         return <NoRecords>No bid price revision on record: Unknown. Supplier quote revision: none.</NoRecords>;
       case "suppliers":
@@ -394,7 +435,7 @@ export function ContractsDetail() {
         );
     }
   })();
-  const crumbs = [{ label: "Contracts", href: "/admin/contracts" }, { label: opp.notice_id }];
+  const crumbs = [{ label: "Contracts", href: FH_BASE }, { label: opp.notice_id }];
   return (
     <PageShell
       title={opp.title}
@@ -405,8 +446,13 @@ export function ContractsDetail() {
     >
       <div className="space-y-4">
         <SyntheticBanner />
+        <div className="flex flex-wrap items-center gap-2" data-testid="detail-fh">
+          <FhNumber value={opp.fh_number} />
+          <Marks id={opp.id} />
+        </div>
+        <WorkspacePanel id={opp.id} />
         <div className="flex flex-wrap gap-2 text-xs" aria-label="Status chips, kept separate">
-          <Badge variant="outline">Pursuit: not accepted</Badge>
+          <Badge variant="outline">Pursuit: {opp.fh_number ? "accepted" : "not accepted"}</Badge>
           <Badge variant="outline">Bid: none</Badge>
           <Badge variant="outline">Award: none</Badge>
           <Badge variant="outline">Supplier PO: none</Badge>
@@ -436,7 +482,7 @@ export function ContractsDetail() {
               key={k}
               role="tab"
               aria-selected={tab === k}
-              to={`/admin/contracts/${opp.id}?tab=${k}`}
+              to={`${FH_BASE}/${opp.id}?tab=${k}`}
               className={cn("rounded-md px-3 py-1.5 text-sm", tab === k ? "font-semibold" : "text-muted-foreground")}
               style={tab === k ? { backgroundColor: PURPLE, color: "#fff" } : undefined}
             >
@@ -459,7 +505,6 @@ export function ContractsDirectory() {
       description="Suppliers and agency contacts. Duplicates are flagged, never merged by the preview."
       icon={Users}
       width="wide"
-      toolbar={<ContractsTabs current="directory" />}
     >
       <div className="space-y-4">
         <SyntheticBanner />
