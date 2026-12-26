@@ -169,6 +169,15 @@ describe("Contracts desk preview", () => {
     expect(screen.getByTestId("group-count").textContent).toBe("Opportunity groups 6");
   });
 
+  it("EA-2 (read-only half): a notice estimate is labeled 'not revenue' and profit stays Unknown", () => {
+    liveState.current = { rows: [realRow(1, { decision: "BID", estimated_value: 250000 })], loading: false, error: null };
+    at("/fh/contracts");
+    const card = screen.getByTestId("inbox-row");
+    expect(card.textContent).toMatch(/Notice estimate\/ceiling \(E\):\s*\$250,000\s*not revenue/);
+    expect(card.textContent).toMatch(/Profit Unknown/);
+    expect(card.textContent).not.toMatch(/revenue\s*\$|\$250,000\s*revenue/i);
+  });
+
   it("detail: conflicting synthetic case is No-go, never green", () => {
     at("/fh/contracts/synthetic-0001?tab=compliance");
     expect(screen.getByTestId("go-no-go").textContent).toMatch(/No-go/);
