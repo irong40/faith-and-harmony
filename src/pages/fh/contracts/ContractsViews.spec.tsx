@@ -60,6 +60,14 @@ describe("Contracts desk preview", () => {
     }
   });
 
+  it("inbox: 'Needs decision' counts only rows with no decision; 'Open bids' counts every open row", () => {
+    at("/fh/contracts");
+    const undecided = ALL_OPEN_BIDS.filter((r) => r.decision == null).length;
+    expect(undecided).toBeLessThan(ALL_OPEN_BIDS.length);
+    expect(screen.getByTestId("needs-decision-count").textContent).toBe(`Needs decision ${undecided}`);
+    expect(screen.getByTestId("open-count").textContent).toBe(`Open bids ${ALL_OPEN_BIDS.length}`);
+  });
+
   it("ranks by deadline with Unknown deadlines last, never 'now'", () => {
     const ranked = rankByDeadline(OPPORTUNITIES);
     expect(ranked[ranked.length - 1].response_deadline).toBeNull();

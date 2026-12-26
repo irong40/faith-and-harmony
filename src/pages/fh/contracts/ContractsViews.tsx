@@ -201,6 +201,8 @@ export function ContractsInbox() {
   const rows = rankByDeadline(live.rows);
   const dupes = duplicateNoticeIds(rows);
   const unknownDeadlines = rows.filter((r) => !r.response_deadline).length;
+  // A row needs a decision only when it has none yet (NO-BID, SCREENED-OUT etc. are decided).
+  const needsDecision = rows.filter((r) => r.decision == null).length;
   const open = useOpenWorkspace();
   return (
     <PageShell
@@ -213,7 +215,8 @@ export function ContractsInbox() {
         <ReadOnlyBanner />
         <LoadState loading={live.loading} error={live.error} />
         <div className="flex flex-wrap gap-2 text-sm" aria-label="Counts computed from the rows below">
-          <Badge variant="outline">Needs decision {rows.length}</Badge>
+          <Badge variant="outline" data-testid="open-count">Open bids {rows.length}</Badge>
+          <Badge variant="outline" data-testid="needs-decision-count">Needs decision {needsDecision}</Badge>
           <Badge variant="outline">Unknown deadline {unknownDeadlines}</Badge>
           <Badge variant="outline">Possible duplicates {dupes.size}</Badge>
         </div>
