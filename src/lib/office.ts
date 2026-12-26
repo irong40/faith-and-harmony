@@ -606,17 +606,34 @@ export function canClear(m: OfficeMission): boolean {
   );
 }
 
-/** Missions the "Clear all past missions" button clears. */
-export function pastMissionIds(missions: OfficeMission[], now: Date = new Date()): string[] {
-  return missions.filter((m) => canClear(m) && capturePassed(m, now)).map((m) => m.id);
+/**
+ * Missions the "Clear all past missions" button clears: every mission in a
+ * non-New tab (Waiting, Needs attention, Declined, Closed) whose capture date
+ * has passed, whatever its status (Adam 2026-12-24 #0 item 1: "every mission
+ * whose capture date has passed"; qcheck r0 2026-12-26). The protected check
+ * comes first: a paid or flown job is never cleared.
+ */
+export function pastMissionIds(tabs: Record<MissionTab, OfficeMission[]>, now: Date = new Date()): string[] {
+  const ids = new Set<string>();
+  for (const key of ["waiting", "attention", "declined", "closed"] as const) {
+    for (const m of tabs[key]) {
+      if (PROTECTED_MISSION_IDS.has(m.id)) continue;
+      if (capturePassed(m, now)) ids.add(m.id);
+    }
+  }
+  return [...ids];
 }
 
-/** Ids named in any clear message, so a cleared mission leaves the list at once, before the next sync. */
+/**
+ * Ids named in any clear message, so a cleared mission leaves the list at once,
+ * before the next sync. A protected id is never hidden, even if a clear row
+ * names it: the desktop refuses it (NOT cleared), so the page must keep it too.
+ */
 export function clearedIds(messages: OfficeMessage[]): Set<string> {
   const ids = new Set<string>();
   for (const m of messages) {
     if (m.kind !== "clear" || /^(REFUSED|FAILED)/.test(m.ledger_line ?? "")) continue;
-    for (const id of m.body.split(/[\s,]+/)) if (id) ids.add(id);
+    for (const id of m.body.split(/[\s,]+/)) if (id && !PROTECTED_MISSION_IDS.has(id)) ids.add(id);
   }
   return ids;
 }

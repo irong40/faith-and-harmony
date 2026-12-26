@@ -419,6 +419,51 @@ describe("Office marketplace jobs", () => {
     expect(mutate.mock.calls[0][0]).toEqual({ kind: "clear", body: "167155,171386" });
   });
 
+  it("clears past mission emails with Clear all, but keeps the protected one (qcheck r0)", () => {
+    officeState.data!.snapshot!.marketplace = {
+      status: "ok",
+      missions: [
+        m("167525", { status: "mission_email", capture: "11/17/26" }),
+        m("170740", { status: "mission_email", capture: "11/20/26", miles: 7 }),
+        m("168637", { status: "mission_email", capture: "11/7/26" }),
+        m("172283", { status: "mission_email", capture: "12/31/37" }),
+      ],
+    } as never;
+    renderOffice("marketplace");
+    fireEvent.click(screen.getByRole("tab", { name: /^Needs attention/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Clear all past missions \(2\)/ }));
+    expect(mutate.mock.calls[0][0]).toEqual({ kind: "clear", body: "167525,170740" });
+  });
+
+  it("does not count a mission that is already cleared in Clear all", () => {
+    officeState.data!.snapshot!.marketplace = {
+      status: "ok",
+      missions: [m("167155", { status: "interested" }), m("171386", { status: "interested" })],
+    } as never;
+    officeState.data!.messages = [{
+      id: "c1", created_at: iso(1), kind: "clear", digest_date: null, item: null,
+      body: "167155", picked_up_at: null, ledger_line: null,
+    }];
+    renderOffice("marketplace");
+    fireEvent.click(screen.getByRole("tab", { name: /^Waiting on FlyGuys/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Clear all past missions \(1\)/ }));
+    expect(mutate.mock.calls[0][0]).toEqual({ kind: "clear", body: "171386" });
+  });
+
+  it("drops a cleared mission email from the Inbox too, not only the Marketplace table (Codex C2)", () => {
+    officeState.data!.snapshot!.marketplace = {
+      status: "ok",
+      missions: [m("167525", { status: "mission_email" }), m("169191", { status: "mission_email" })],
+    } as never;
+    officeState.data!.messages = [{
+      id: "c1", created_at: iso(1), kind: "clear", digest_date: null, item: null,
+      body: "167525", picked_up_at: null, ledger_line: null,
+    }];
+    renderOffice();
+    expect(screen.queryAllByText(/FlyGuys 167525/)).toHaveLength(0);
+    expect(screen.queryAllByText(/FlyGuys 169191/).length).toBeGreaterThan(0);
+  });
+
   it("drops a cleared mission from the list before the next sync", () => {
     officeState.data!.snapshot!.marketplace = { status: "ok", missions: [m("167155", { status: "interested" })] } as never;
     officeState.data!.messages = [{

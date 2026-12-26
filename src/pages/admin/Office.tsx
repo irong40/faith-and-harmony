@@ -71,7 +71,7 @@ import {
 // Office — what the agents are doing, and what needs Adam's call.
 //
 // Read path: one snapshot row the desktop sync pushes every 5 minutes.
-// Write path: rows in office_inbox (answer, directive, release, interest, decline) that the same
+// Write path: rows in office_inbox (answer, directive, release, interest, decline, clear) that the same
 // sync collects. This page never reaches the agents directly, so everything it
 // shows is "as of the last report" and says how old that report is. The one
 // exception is the office floor: presence rows the agents write as they work,
@@ -313,7 +313,7 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
       setBusy(null);
     }
   };
-  const pastIds = pastMissionIds(shown);
+  const pastIds = pastMissionIds(tabs);
   const pickFlyable = () =>
     setPicked((p) => [...new Set([...p.filter((id) => openIds.has(id)), ...open.filter(flyableNow).map((m) => m.id)])]);
 
@@ -1592,7 +1592,11 @@ export default function Office() {
   const activity = snapshot.activity ?? [];
   const quoteTotal = Object.values(crm?.quotes?.by_status ?? {}).reduce((n, v) => n + v, 0);
   const market = snapshot.marketplace;
-  const marketTabs = market ? missionTabs(market.missions ?? [], messages) : null;
+  // Cleared missions leave the Inbox and the badges too, not only the Marketplace table (qcheck r0 C2).
+  const marketCleared = clearedIds(messages);
+  const marketTabs = market
+    ? missionTabs((market.missions ?? []).filter((m) => !marketCleared.has(m.id)), messages)
+    : null;
   const inbox = buildInbox({
     decisions: open,
     calls: openCalls,
