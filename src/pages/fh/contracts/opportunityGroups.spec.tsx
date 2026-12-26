@@ -137,6 +137,9 @@ describe("DL: deadlines in America/New_York business days", () => {
 
   it("DL-4: no notice zone stored: ET time and 'notice zone: Unknown'", () => {
     expect(deadlineLabel("2027-01-08T21:00:00Z")).toBe("2027-01-08 16:00 EST · notice zone: Unknown · verify on the notice");
+    // 02:00 UTC is still the evening before in ET: the date and the business-day count follow ET, not UTC.
+    expect(deadlineLabel("2027-01-07T02:00:00Z")).toBe("2027-01-06 21:00 EST · notice zone: Unknown · verify on the notice");
+    expect(businessDaysUntil("2027-01-07T02:00:00Z", new Date("2027-01-04T15:00:00Z"))).toBe(2);
   });
 
   it("DL-5: business days skip the weekend and the 2027-01-18 federal holiday", () => {
