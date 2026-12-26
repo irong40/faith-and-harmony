@@ -157,6 +157,9 @@ export interface AwardedContract {
 
 export const FORECAST_MAX_AGE_DAYS = 30;
 const OPTION_LEAD_DAYS = 30;
+/** fh.settings proof_lead_days and affirmation_lead_days (schema 19). */
+const PROOF_LEAD_DAYS = 30;
+const AFFIRMATION_LEAD_DAYS = 60;
 const BILLED = new Set<Invoice["status"]>(["submitted", "paid"]);
 
 export function addDays(iso: string, n: number): string {
@@ -277,6 +280,14 @@ export function subcontractShare(c: AwardedContract) {
 }
 
 export const unchecked = (p: SupplierPo) => p.checks.filter((k) => k.status === "unchecked").length;
+/** v_po_flowdown.state: with no clause list on the contract, nothing has been checked, so the order is never complete. */
+export type FlowdownState = "clause_list_missing" | "unchecked" | "complete";
+export const poFlowdown = (c: AwardedContract, p: SupplierPo): FlowdownState =>
+  c.clauses.length === 0 ? "clause_list_missing" : unchecked(p) > 0 ? "unchecked" : "complete";
+const proofDue = (c: AwardedContract, k: Clause) => (k.proofDue ? addDays(k.proofDue, -PROOF_LEAD_DAYS) : c.periodStart);
+/** O4: a deliverable to prepare, inside its earliest reminder. Routed by its owner (adam goes to Your part). */
+const toPrepare = (c: AwardedContract, d: Deliverable) =>
+  (d.status === "not_started" || d.status === "drafting") && c.asOf >= addDays(d.due, -Math.max(...d.reminderDays));
 export const invoiceTotal = (i: Invoice) => i.lines.reduce((s, l) => s + l.amount, 0);
 
 const byDue = (a: { due: string | null }, b: { due: string | null }) => (a.due ?? "9999").localeCompare(b.due ?? "9999");
@@ -297,9 +308,12 @@ export function contractYourPart(c: AwardedContract): YourPart[] {
         out.push({ next: `Invoice ${i.no} was rejected (${i.reason}). Approve the corrected invoice`, due: addDays(i.rejectedOn!, 3), document: fix ? `Invoice ${fix.no} draft` : null, button: "Approve invoice", tab: "invoices" });
     }
   }
-  for (const d of c.deliverables)
+  for (const d of c.deliverables) {
     if (d.status === "ready_for_adam")
       out.push({ next: `Send CDRL ${d.cdrl}, ${d.title}, to ${d.recipient}`, due: d.due, document: `CDRL ${d.cdrl} final draft`, button: "Review and send", tab: "deliverables" });
+    if (d.owner === "adam" && toPrepare(c, d))
+      out.push({ next: `Prepare CDRL ${d.cdrl}: ${d.title}`, due: d.due, document: null, button: "Open deliverable", tab: "deliverables" });
+  }
   for (const p of c.cpars)
     out.push({ next: `Read the CPARS evaluation for ${p.period}. A comment is optional`, due: p.commentBy, document: p.doc, button: "Open evaluation", tab: "deliverables" });
   for (const m of c.mods)
@@ -309,42 +323,60 @@ export function contractYourPart(c: AwardedContract): YourPart[] {
     if (optionState(c, o) === "notice_window_open" && !o.adamDecided)
       out.push({ next: `${o.label}: decide whether F&H wants it exercised`, due: o.noticeBy ?? o.exerciseBy, document: null, button: "Record decision", tab: "options" });
   for (const p of c.pos)
-    if (p.status === "pending_approval" && unchecked(p) === 0)
+    if (p.status === "pending_approval" && poFlowdown(c, p) === "complete")
       out.push({ next: `Approve ${p.kind === "subcontract" ? "subcontract" : "supplier PO"} ${p.no}`, due: p.neededBy, document: `${p.no} draft`, button: "Approve", tab: "clauses" });
   for (const k of c.clauses) {
     if (k.owner === "adam" && (k.proof === "none" || k.proof === "in_progress"))
-      out.push({ next: `Provide proof for clause ${k.number}`, due: k.proofDue ? addDays(k.proofDue, -30) : c.periodStart, document: null, button: "Add proof", tab: "clauses" });
+      out.push({ next: `Provide proof for clause ${k.number}`, due: proofDue(c, k), document: null, button: "Add proof", tab: "clauses" });
     if (k.flags.includes("cmmc") && k.lastAffirmed) {
       const due = `${Number(k.lastAffirmed.slice(0, 4)) + 1}${k.lastAffirmed.slice(4)}`;
-      if (c.asOf >= addDays(due, -60)) out.push({ next: "Affirm CMMC status in SPRS", due, document: null, button: "Record affirmation", tab: "clauses" });
+      if (c.asOf >= addDays(due, -AFFIRMATION_LEAD_DAYS)) out.push({ next: "Affirm CMMC status in SPRS", due, document: null, button: "Record affirmation", tab: "clauses" });
     }
+    // Y11 ':none': a CMMC clause with no affirmation on record is due from the start of the contract.
+    if (k.flags.includes("cmmc") && !k.lastAffirmed)
+      out.push({ next: "Affirm CMMC status in SPRS", due: c.periodStart, document: null, button: "Record affirmation", tab: "clauses" });
   }
   return out.sort(byDue);
 }
 
-/** Work the office does on the same contract. Never Adam's. */
+/** Work the office does on the same contract (v_reminders_due rows whose owner is not adam). Never Adam's. */
 export function contractOfficeDoing(c: AwardedContract): OfficeTask[] {
   const out: OfficeTask[] = [];
+  // O1: nothing else can fire on a contract whose clauses were never entered.
+  if (c.clauses.length === 0) out.push({ task: `Enter the clause list for ${c.opp.fh_number}`, owner: "bd-contracts-officer", due: c.periodStart });
+  // O3: link_clause, forecast_needed and no_funding_recorded.
   for (const l of linesAsOf(c)) {
     const s = fundingState(c, l);
     if (s.state === "forecast_needed") out.push({ task: `Cost forecast needed for CLIN ${l.clin}, next ${s.clause!.notice!.days} days`, owner: "finance-officer", due: c.asOf });
     if (s.state === "link_clause") out.push({ task: `Link the funding clause to CLIN ${l.clin}`, owner: "bd-contracts-officer", due: c.asOf });
+    if (s.state === "no_funding_recorded") out.push({ task: `Record the funding on CLIN ${l.clin}`, owner: "finance-officer", due: c.asOf });
   }
-  for (const k of c.clauses) if (!k.verified) out.push({ task: `Check clause ${k.number} against the contract text`, owner: "bd-contracts-officer", due: addDays(c.asOf, 5) });
-  for (const d of c.deliverables)
-    if ((d.status === "not_started" || d.status === "drafting") && c.asOf >= addDays(d.due, -Math.max(...d.reminderDays)))
-      out.push({ task: `Prepare CDRL ${d.cdrl}: ${d.title}`, owner: d.owner, due: d.due });
+  for (const k of c.clauses) {
+    // O2
+    if (!k.verified) out.push({ task: `Check clause ${k.number} against the contract text`, owner: "bd-contracts-officer", due: addDays(c.asOf, 5) });
+    // Y9 for an office owner
+    if (k.owner !== "adam" && (k.proof === "none" || k.proof === "in_progress"))
+      out.push({ task: `Provide proof for clause ${k.number}`, owner: k.owner, due: proofDue(c, k) });
+  }
+  // O4 for an office owner (an Adam-owned deliverable is in Your part)
+  for (const d of c.deliverables) if (d.owner !== "adam" && toPrepare(c, d)) out.push({ task: `Prepare CDRL ${d.cdrl}: ${d.title}`, owner: d.owner, due: d.due });
+  // O5
   for (const p of c.pos)
     if (p.status !== "approved" && unchecked(p) > 0) out.push({ task: `Check ${unchecked(p)} flow-down clauses on ${p.no}`, owner: "bd-contracts-officer", due: p.neededBy });
+  // O6
+  for (const o of c.options)
+    if (optionState(c, o) === "dates_unknown") out.push({ task: `Enter the option dates for ${o.label} from the contract`, owner: "bd-contracts-officer", due: addDays(c.asOf, 5) });
   return out.sort(byDue);
 }
 
-/** Contract dates for the desk calendar. Your part and office items come from the workspace. */
+/** Contract dates for the desk calendar (v_contract_calendar). Your part and office items, the CPARS comment
+ *  date among them, come from the workspace. Every deliverable's due date stays on the calendar (the view drops
+ *  only waived ones, and this model has no waived status); reminders are only for deliverables not yet delivered. */
 export function contractCalendar(c: AwardedContract): { date: string | null; what: string; who: string }[] {
   const out: { date: string | null; what: string; who: string }[] = [];
   for (const d of c.deliverables) {
-    if (d.status === "submitted" || d.status === "accepted") continue; // already delivered
     out.push({ date: d.due, what: `CDRL ${d.cdrl} due: ${d.title}`, who: d.owner });
+    if (d.status === "submitted" || d.status === "accepted") continue; // delivered: no reminders
     for (const n of d.reminderDays) out.push({ date: addDays(d.due, -n), what: `Reminder, ${n} ${n === 1 ? "day" : "days"} before CDRL ${d.cdrl}`, who: d.owner });
   }
   for (const o of c.options)

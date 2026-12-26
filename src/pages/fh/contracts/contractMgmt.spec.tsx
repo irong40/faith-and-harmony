@@ -12,7 +12,7 @@ import { ContractsBoard, ContractsCalendar, ContractsDetail, ContractsInbox, Pas
 import { MGMT_TABS } from "./ContractMgmtTabs";
 import {
   AWARDED, accountingNotice, balance, contractAsOf, contractCalendar, contractOfficeDoing, contractYourPart, fundingNoticeText, fundingState,
-  linesAsOf, optionState, searchPastWork, subcontractShare, type AwardedContract,
+  linesAsOf, optionState, poFlowdown, searchPastWork, subcontractShare, type AwardedContract,
 } from "./contractMgmt";
 
 const ID = "synthetic-0008";
@@ -130,6 +130,61 @@ describe("contract management rules", () => {
     expect(contractYourPart(contract((c) => { c.pos[1].checks[0].status = "unchecked"; })).some((p) => /SYN-PO-0002/.test(p.next))).toBe(false);
   });
 
+  it("office reminders match v_reminders_due: the synthetic contract opens the same 8 items as the schema", () => {
+    expect(contractOfficeDoing(contract()).map((t) => [t.task, t.owner, t.due])).toEqual([
+      ["Provide proof for clause FAR 52.219-14", "bd-contracts-officer", "2026-10-01"], // Y9, office owner
+      ["Provide proof for clause DFARS 252.225-7001", "bd-contracts-officer", "2026-10-01"],
+      ["Provide proof for clause 13 CFR 121.406", "bd-contracts-officer", "2026-10-01"],
+      ["Link the funding clause to CLIN 0003", "bd-contracts-officer", "2026-12-26"], // O3 link_clause
+      ["Check clause 13 CFR 121.406 against the contract text", "bd-contracts-officer", "2026-12-31"], // O2
+      ["Enter the option dates for Option Year 2 from the contract", "bd-contracts-officer", "2026-12-31"], // O6
+      ["Prepare CDRL A002: Site inspection report, sites 1 to 4", "technical-writer", "2027-01-08"], // O4
+      ["Check 2 flow-down clauses on SYN-SUB-0003", "bd-contracts-officer", "2027-01-22"], // O5
+    ]);
+  });
+
+  it("Y9: a clause proof goes to its owner, a clause with proof met or not applicable opens nothing, and a proof date leads by 30 days", () => {
+    const c = contract((x) => { x.clauses[4].proofDue = "2027-03-01"; x.clauses[5].proof = "met"; });
+    const office = contractOfficeDoing(c);
+    expect(office.find((t) => t.task === "Provide proof for clause FAR 52.219-14")?.due).toBe("2027-01-30");
+    expect(office.some((t) => t.task === "Provide proof for clause DFARS 252.225-7001")).toBe(false);
+    expect(contractYourPart(c).some((p) => /52\.219-14/.test(p.next))).toBe(false);
+  });
+
+  it("O3: a line with no funding recorded asks finance to record it", () => {
+    const c = contract((x) => { x.lines[0].funded = null; });
+    expect(contractOfficeDoing(c)).toContainEqual({ task: "Record the funding on CLIN 0001", owner: "finance-officer", due: "2026-12-26" });
+    expect(contractOfficeDoing(contract()).some((t) => /Record the funding/.test(t.task))).toBe(false);
+  });
+
+  it("O1: a contract with no clause list asks for it, and a pending order there never reaches Adam as checked", () => {
+    const c = contract((x) => { x.clauses = []; });
+    expect(contractOfficeDoing(c)).toContainEqual({ task: "Enter the clause list for FH-2027-0003", owner: "bd-contracts-officer", due: "2026-10-01" });
+    expect(contractOfficeDoing(contract()).some((t) => /Enter the clause list/.test(t.task))).toBe(false);
+    expect(poFlowdown(c, c.pos[1])).toBe("clause_list_missing");
+    expect(poFlowdown(contract(), contract().pos[1])).toBe("complete");
+    expect(contractYourPart(c).some((p) => /SYN-PO-0002/.test(p.next))).toBe(false);
+  });
+
+  it("O4: a deliverable Adam owns is in Your part, not Office is doing", () => {
+    const c = contract((x) => { x.deliverables[1].owner = "adam"; });
+    expect(contractYourPart(c).map((p) => p.next)).toContain("Prepare CDRL A002: Site inspection report, sites 1 to 4");
+    expect(contractOfficeDoing(c).some((t) => /CDRL A002/.test(t.task))).toBe(false);
+    expect(contractYourPart(contract()).some((p) => /Prepare CDRL/.test(p.next))).toBe(false);
+  });
+
+  it("Y11: a CMMC clause with no affirmation on record asks Adam to affirm, due at the start of the contract", () => {
+    const c = contract((x) => { delete x.clauses[3].lastAffirmed; });
+    expect(contractYourPart(c).filter((p) => p.next === "Affirm CMMC status in SPRS").map((p) => p.due)).toEqual(["2026-10-01"]);
+    // Affirmed less than 10 months ago: nothing yet.
+    expect(contractYourPart(contract((x) => { x.clauses[3].lastAffirmed = "2026-11-01"; })).some((p) => /Affirm CMMC/.test(p.next))).toBe(false);
+  });
+
+  it("Y7: an option Adam already decided leaves Your part", () => {
+    const c = contract((x) => { x.options[0].adamDecided = true; });
+    expect(contractYourPart(c).some((p) => /Option Year 1/.test(p.next))).toBe(false);
+  });
+
   it("past work: every word must match, filters narrow, and nothing matches nothing", () => {
     expect(searchPastWork("inspection labor")).toHaveLength(2);
     expect(searchPastWork("SYN-RK-1234").map((r) => r.agency)).toEqual(["SYNTHETIC Agency A"]);
@@ -176,6 +231,45 @@ describe("contract management screens", () => {
     expect((within(draft).getByRole("button", { name: /^Send/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("funding meter plots what the clause measures: spent for 52.232-22, payable with termination for 252.232-7007", () => {
+    at(`/fh/contracts/${ID}?tab=lines`);
+    const meters = screen.getAllByRole("meter");
+    expect(meters.map((m) => [m.getAttribute("aria-label"), m.getAttribute("aria-valuenow")])).toEqual([
+      ["Funding used on CLIN 0001, spent", "62"], // 31,000 / 50,000 (P00001 counted)
+      ["Funding used on CLIN 0002, amount payable including termination cost", "42"], // (7,400 + 1,000) / 20,000, not 7,400 spent (37%)
+      ["Funding used on CLIN 0003, spent", "0"], // no funding clause linked: no marker
+    ]);
+    const text = screen.getAllByTestId("funding-meter-text").map((t) => t.textContent);
+    expect(text[1]).toMatch(/^42% of funding is the amount payable including termination cost/);
+    expect(screen.getAllByTestId("notice-marker")).toHaveLength(2);
+  });
+
+  it("funding meter on a 252.232-7007 line with no current forecast: shows spent and draws no notice point", () => {
+    const f = AWARDED[0].forecasts;
+    AWARDED[0].forecasts = f.filter((x) => x.lineId !== "l2");
+    try {
+      at(`/fh/contracts/${ID}?tab=lines`);
+      expect(screen.getAllByRole("meter")[1].getAttribute("aria-label")).toBe("Funding used on CLIN 0002, spent");
+      expect(screen.getAllByTestId("notice-marker")).toHaveLength(1);
+      expect(screen.getAllByTestId("funding-meter-text")[1].textContent).toMatch(/notice point is not drawn/);
+    } finally {
+      AWARDED[0].forecasts = f;
+    }
+  });
+
+  it("supplier orders on a contract with no clause list are never shown as all checked", () => {
+    const k = AWARDED[0].clauses;
+    AWARDED[0].clauses = [];
+    try {
+      at(`/fh/contracts/${ID}?tab=clauses`);
+      const chips = screen.getAllByTestId("po-flowdown-state").map((x) => x.textContent);
+      expect(chips).toHaveLength(3);
+      expect(chips.every((t) => t === "clause list not entered: nothing checked yet")).toBe(true);
+    } finally {
+      AWARDED[0].clauses = k;
+    }
+  });
+
   it("changes: current contract from signed mods, the unsigned mod kept apart, every version listed", () => {
     at(`/fh/contracts/${ID}?tab=changes`);
     expect(screen.getByTestId("current-contract").textContent).toMatch(/version 2.*\$75,000\.00/);
@@ -190,10 +284,12 @@ describe("contract management screens", () => {
     expect(within(yours).getAllByTestId("your-part-item")).toHaveLength(contractYourPart(contract()).length);
   });
 
-  it("calendar: deliverables with reminders 14, 7 and 1 days before; an accepted deliverable is off the calendar", () => {
+  it("calendar matches v_contract_calendar: every deliverable's due date stays, reminders only until it is delivered", () => {
     const dates = contractCalendar(contract());
     expect(dates.filter((d) => /before CDRL A002/.test(d.what)).map((d) => d.date)).toEqual(["2026-12-25", "2027-01-01", "2027-01-07"]);
-    expect(dates.some((d) => /CDRL A003/.test(d.what))).toBe(false);
+    expect(dates.filter((d) => /CDRL A003/.test(d.what))).toEqual([{ date: "2026-10-15", what: "CDRL A003 due: Safety plan", who: "technical-writer" }]);
+    const submitted = contractCalendar(contract((x) => { x.deliverables[1].status = "submitted"; }));
+    expect(submitted.filter((d) => /CDRL A002/.test(d.what)).map((d) => d.what)).toEqual(["CDRL A002 due: Site inspection report, sites 1 to 4"]);
     at("/fh/contracts/calendar");
     const text = screen.getAllByTestId("calendar-entry").map((e) => e.textContent).join("\n");
     expect(text).toMatch(/2027-01-08FH-2027-0003CDRL A002 due/);

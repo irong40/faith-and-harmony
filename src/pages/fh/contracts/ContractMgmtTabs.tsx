@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { DisabledAction, Unknown } from "./ContractsViews";
 import {
   accountingNotice, balance, contractAsOf, fundingNoticeText, fundingState, invoiceTotal, linesAsOf, optionState, signedMods, subcontractShare,
-  unchecked, usd, type AwardedContract, type ClauseFlag, type ContractType, type FundingState, type LineNow,
+  poFlowdown, unchecked, usd, type AwardedContract, type ClauseFlag, type ContractType, type FundingState, type LineNow,
 } from "./contractMgmt";
 
 export const MGMT_TABS = [
@@ -81,6 +81,13 @@ function LineCard({ c, l }: { c: AwardedContract; l: LineNow }) {
   const f = fundingState(c, l);
   const [tone, label] = l.status === "active" ? FUNDING[f.state] : (["grey", "option not exercised"] as const);
   const n = f.clause?.notice;
+  // The bar measures what the clause measures. 52.232-22: costs incurred (spent). 252.232-7007: amount payable
+  // including termination cost, from the forecast. With no current forecast that measure is unknown, so the
+  // bar shows spent and the notice point is not drawn against it.
+  const payable = n?.measure === "amount_payable_incl_termination";
+  const meterPct = payable && f.used != null && l.funded ? (100 * f.used) / l.funded : b.usedPct;
+  const marker = n && (!payable || f.used != null) ? n : undefined;
+  const measureText = payable && f.used != null ? "amount payable including termination cost" : "spent";
   return (
     <li className="rounded-md border p-3" data-testid="line-item">
       <div className="flex flex-wrap items-center gap-2">
@@ -97,24 +104,25 @@ function LineCard({ c, l }: { c: AwardedContract; l: LineNow }) {
         <Fact label="Billed">{usd(b.billed)}</Fact>
         <Fact label="Left to bill">{b.leftToBill == null && l.status !== "active" ? "none until exercised" : <Money v={b.leftToBill} unknown="funding" />}</Fact>
       </Facts>
-      {l.status === "active" && b.usedPct != null && (
+      {l.status === "active" && meterPct != null && (
         <div className="mt-3">
           <div
             role="meter"
-            aria-label={`Funding used on CLIN ${l.clin}`}
+            aria-label={`Funding used on CLIN ${l.clin}, ${measureText}`}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(b.usedPct)}
+            aria-valuenow={Math.round(meterPct)}
             className="relative h-2 rounded bg-slate-200"
           >
-            <div className="h-2 rounded" style={{ width: `${Math.min(100, b.usedPct)}%`, backgroundColor: "#2B0A3D" }} />
-            {n && <div className="absolute -top-1 h-4 w-0.5 bg-red-700" style={{ left: `${n.pct}%` }} />}
+            <div className="h-2 rounded" style={{ width: `${Math.min(100, meterPct)}%`, backgroundColor: "#2B0A3D" }} />
+            {marker && <div data-testid="notice-marker" className="absolute -top-1 h-4 w-0.5 bg-red-700" style={{ left: `${marker.pct}%` }} />}
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {b.usedPct.toFixed(0)}% of funding spent.{" "}
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="funding-meter-text">
+            {meterPct.toFixed(0)}% of funding {payable && f.used != null ? "is the amount payable including termination cost, the measure the clause uses" : "spent"}.{" "}
             {n && f.clause && (
               <>
                 Notice point {n.pct}% ({usd(f.trigger!)}), looking {n.days} days ahead, from {f.clause.number} in this contract.
+                {payable && f.used == null && " The clause measures the amount payable including termination cost, which is unknown without a current forecast, so the notice point is not drawn on this bar."}
               </>
             )}
           </p>
@@ -233,13 +241,16 @@ export function ClausesTab({ c }: { c: AwardedContract }) {
         <ul className="space-y-3">
           {c.pos.map((p) => {
             const open = unchecked(p);
+            const fd = poFlowdown(c, p);
             return (
               <li key={p.no} className="rounded-md border p-3" data-testid="po-flowdown">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-semibold">{p.no}</span>
                   <span>{p.supplier}</span>
                   <Badge variant="outline">{p.kind === "subcontract" ? "subcontract" : "supplier PO"}, {p.status.replace(/_/g, " ")}</Badge>
-                  <Chip tone={open ? "amber" : "green"}>{open ? `${open} to check before approval` : "all checked"}</Chip>
+                  <Chip tone={fd === "complete" ? "green" : "amber"} testId="po-flowdown-state">
+                    {fd === "clause_list_missing" ? "clause list not entered: nothing checked yet" : fd === "unchecked" ? `${open} to check before approval` : "all checked"}
+                  </Chip>
                   <span className="ml-auto font-medium">{usd(p.amount)}</span>
                 </div>
                 <ul className="mt-1 text-xs text-muted-foreground">
