@@ -23,6 +23,7 @@ import { FH_BASE } from "@/pages/fh/FHLayout";
 import { hasNewReply, workspaceFor } from "./workspaceFixtures";
 import { WorkspacePanel, CorrespondenceTab, NotesTab, FilesTab } from "./Workspace";
 import { READ_ONLY_BANNER, useOpenBids } from "./realBids";
+import { currentRows, deadlineBand, deadlineLabel, groupOpportunities } from "./opportunityGroups";
 import { awardedFor, contractAsOf, type AwardedContract } from "./contractMgmt";
 import { AccountingNotice, ChangesTab, ClausesTab, DeliverablesTab, InvoicesTab, LinesTab, MGMT_TABS, OptionsTab, shortDay } from "./ContractMgmtTabs";
 
@@ -188,21 +189,12 @@ export function rankByDeadline(rows: SyntheticOpportunity[]): SyntheticOpportuni
 }
 
 /**
- * lifecycle.md section 7: flag, read-only, any two rows that share a non-null solicitation_number
- * with a different notice_id. Returns the ids of the flagged rows.
+ * bd-lifecycle.md 4.1 (K1-K5): ids of rows flagged "possible duplicate". Versions of one K2 group are
+ * grouped, not flagged; a flag comes only from K3 (other source, no exact agency match) or K5 (no
+ * solicitation number, near-identical title, same agency and deadline date). Flagged rows are never merged.
  */
 export function possibleDuplicates(rows: SyntheticOpportunity[]): Set<string> {
-  const bySol = new Map<string, SyntheticOpportunity[]>();
-  for (const r of rows) {
-    const sol = r.solicitation_number?.trim();
-    if (!sol) continue;
-    bySol.set(sol, [...(bySol.get(sol) ?? []), r]);
-  }
-  const out = new Set<string>();
-  for (const group of bySol.values()) {
-    if (new Set(group.map((r) => r.notice_id)).size > 1) group.forEach((r) => out.add(r.id));
-  }
-  return out;
+  return groupOpportunities(rows).possibleDuplicate;
 }
 
 /** Decision values lifecycle.md section 6 knows. Any other text is flagged and enters the inbox. */
@@ -247,8 +239,10 @@ export function ContractsInbox() {
   const live = useOpenBids();
   const ready = !live.loading && !live.error;
   const all = live.rows;
-  const rows = rankByDeadline(all.filter((r) => inboxBucket(r.decision) === "decide"));
-  const dupes = possibleDuplicates(all);
+  const groups = groupOpportunities(all);
+  // One inbox row per K2 group, pointed at the group's current notice.
+  const rows = rankByDeadline(currentRows(all, groups).filter((r) => inboxBucket(r.decision) === "decide"));
+  const dupes = groups.possibleDuplicate;
   const listedDupes = rows.filter((r) => dupes.has(r.id)).length;
   const unknownDeadlines = rows.filter((r) => !r.response_deadline).length;
   const onHold = all.filter((r) => inboxBucket(r.decision) === "hold").length;
@@ -267,6 +261,7 @@ export function ContractsInbox() {
         {ready && (
           <div className="flex flex-wrap gap-2 text-sm" aria-label="Counts computed from the open bid rows read" data-testid="inbox-counts">
             <Badge variant="outline" data-testid="open-count">Open bids {all.length}</Badge>
+            <Badge variant="outline" data-testid="group-count">Opportunity groups {groups.members.size}</Badge>
             <Badge variant="outline" data-testid="needs-decision-count">Needs decision {rows.length}</Badge>
             <Badge variant="outline" data-testid="on-hold-count">On hold {onHold}</Badge>
             <Badge variant="outline" data-testid="waiting-on-screen-count">Waiting on screen {waitingOnScreen}</Badge>
@@ -295,7 +290,10 @@ export function ContractsInbox() {
                       </p>
                     </div>
                     <div className="text-right text-sm">
-                      <p className="font-medium">{formatDeadline(r.response_deadline)}</p>
+                      <p className="font-medium" data-testid="deadline-label">
+                        {deadlineBand(r.response_deadline) === "urgent" && <span data-testid="urgent-flag" title="3 business days or fewer">⚑ </span>}
+                        {deadlineLabel(r.response_deadline)}
+                      </p>
                       <p className="text-xs text-muted-foreground">{countdown(r.response_deadline)}</p>
                     </div>
                   </div>
@@ -306,6 +304,9 @@ export function ContractsInbox() {
                     <span>NAICS {r.naics_code ?? "Unknown"}</span>
                     <span>Set-aside: {r.set_aside ?? <Unknown>Unknown: set-aside</Unknown>}</span>
                     {dupes.has(r.id) && <Badge variant="destructive">possible duplicate</Badge>}
+                    {(groups.members.get(r.id)?.length ?? 1) > 1 && (
+                      <Badge variant="outline" data-testid="versions">{groups.members.get(r.id)!.length} versions</Badge>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                     <span>

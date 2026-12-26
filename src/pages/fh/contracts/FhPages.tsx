@@ -8,6 +8,7 @@ import { FhNumber, LoadState, Marks, ReadOnlyBanner, RowTitle, SyntheticBanner, 
 import { OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";
 import { WORKSPACES, hasNewReply } from "./workspaceFixtures";
 import { useOpenBids } from "./realBids";
+import { deadlineBand, deadlineLabel } from "./opportunityGroups";
 import { AWARDED, awardedFor, contractCalendar } from "./contractMgmt";
 
 /** A contract by id, in pursuit or awarded. */
@@ -72,7 +73,13 @@ export function AllOpenBids() {
                       {r.decision ?? <Unknown>not yet screened</Unknown>}
                     </p>
                   </div>
-                  <p className="text-right text-xs text-muted-foreground">{countdown(r.response_deadline)}</p>
+                  <div className="text-right text-xs">
+                    <p data-testid="deadline-label">
+                      {deadlineBand(r.response_deadline) === "urgent" && <span data-testid="urgent-flag">⚑ </span>}
+                      {deadlineLabel(r.response_deadline)}
+                    </p>
+                    <p className="text-muted-foreground">{countdown(r.response_deadline)}</p>
+                  </div>
                 </CardContent>
               </Card>
             </li>

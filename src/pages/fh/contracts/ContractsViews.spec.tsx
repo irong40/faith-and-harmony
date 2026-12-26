@@ -148,21 +148,25 @@ describe("Contracts desk preview", () => {
     expect(countdown(null)).toBe("Unknown: deadline");
   });
 
-  it("possible duplicates follow lifecycle.md section 7: shared non-null solicitation number, different notice id", () => {
+  it("inbox follows K1-K5: versions of one K2 group show as one row marked 'N versions'; only K3/K5 raise 'possible duplicate'", () => {
     const rows = [
-      realRow(1, { solicitation_number: "W912-26-Q-0001" }),
-      realRow(2, { solicitation_number: " W912-26-Q-0001 " }), // same number, other notice: flagged
+      realRow(1, { solicitation_number: "W912-26-Q-0001", agency: "DEPT OF DEFENSE", posted_date: "2026-12-01" }),
+      realRow(2, { solicitation_number: " w912 26 q 0001 ", agency: "DEPT OF DEFENSE", posted_date: "2026-12-09" }), // newer version: current
       realRow(3, { solicitation_number: null }),
-      realRow(4, { solicitation_number: null }), // both null: never flagged
-      realRow(5, { solicitation_number: "OTHER-1", notice_id: "same-notice" }),
-      realRow(6, { solicitation_number: "OTHER-1", notice_id: "same-notice" }), // same notice id: not a duplicate
-      realRow(7, { solicitation_number: "SOLO-1", agency: ALL_OPEN_BIDS[0].agency }), // same agency, own number: not flagged
+      realRow(4, { solicitation_number: null }), // both null, unrelated titles: never flagged
+      realRow(5, { solicitation_number: "RFQ-9", source: "eva", agency: "CITY A", sub_agency: "Purchasing" }),
+      realRow(6, { solicitation_number: "RFQ 9", source: "opengov" as SyntheticOpportunity["source"], agency: "CITY A", sub_agency: "Works" }), // K3: no exact agency
+      realRow(7, { solicitation_number: "SOLO-1", agency: ALL_OPEN_BIDS[0].agency }),
     ];
-    expect([...possibleDuplicates(rows)].sort()).toEqual([rows[0].id, rows[1].id].sort());
+    expect([...possibleDuplicates(rows)].sort()).toEqual([rows[4].id, rows[5].id].sort());
     liveState.current = { rows: rows.map((r) => ({ ...r, decision: "BID" })), loading: false, error: null };
     at("/fh/contracts");
+    expect(screen.getAllByTestId("inbox-row").length).toBe(6); // 7 rows, 6 groups
+    expect(screen.getAllByTestId("versions").map((b) => b.textContent)).toEqual(["2 versions"]);
+    expect(screen.queryByText(rows[0].title)).toBeNull(); // the older version is not listed on its own
     expect(screen.getAllByText("possible duplicate").length).toBe(2);
     expect(screen.getByTestId("duplicates-count").textContent).toBe("Possible duplicates 2");
+    expect(screen.getByTestId("group-count").textContent).toBe("Opportunity groups 6");
   });
 
   it("detail: conflicting synthetic case is No-go, never green", () => {
