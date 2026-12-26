@@ -11,7 +11,7 @@ type Row = { id: string; outcome: string; decision: string | null; set_aside: st
  * builder call. Any write method throws. `between(n)` runs before page request n (0-based), so a
  * test can change the table between page requests like a live feed would.
  */
-function fakeTable(table: Row[], between: (n: number, t: Row[]) => void = () => {}) {
+function fakeTable(table: Row[], between: (n: number, t: Row[]) => void = () => {}, gtInclusive = false) {
   const calls: string[] = [];
   let request = 0;
   const from = (t: string) => {
@@ -21,7 +21,7 @@ function fakeTable(table: Row[], between: (n: number, t: Row[]) => void = () => 
     const b: Record<string, unknown> = {};
     b.select = (...a: unknown[]) => (calls.push(`select:${JSON.stringify(a)}`), b);
     b.eq = (c: string, v: string) => (calls.push(`eq:${JSON.stringify([c, v])}`), preds.push((r) => (r as never)[c] === v), b);
-    b.gt = (c: string, v: string) => (calls.push(`gt:${JSON.stringify([c, v])}`), preds.push((r) => String((r as never)[c]) > v), b);
+    b.gt = (c: string, v: string) => (calls.push(`gt:${JSON.stringify([c, v])}`), preds.push((r) => (gtInclusive ? String((r as never)[c]) >= v : String((r as never)[c]) > v)), b);
     b.or = (f: string) => {
       calls.push(`or:${JSON.stringify([f])}`);
       const m = f.match(/^response_deadline\.is\.null,response_deadline\.gt\.(.+)$/);
@@ -39,7 +39,8 @@ function fakeTable(table: Row[], between: (n: number, t: Row[]) => void = () => 
       between(request++, table);
       let out = table.filter((r) => preds.every((p) => p(r)));
       if (ordered) out = [...out].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
-      return Promise.resolve({ data: out.slice(0, lim), error: null });
+      // answer on a timer, like a network read, so a paging loop that never ends fails on the test timeout
+      return new Promise((res) => setTimeout(() => res({ data: out.slice(0, lim), error: null }), 0));
     };
     for (const m of ["insert", "update", "upsert", "delete", "rpc", "range"]) {
       b[m] = () => {
@@ -115,6 +116,14 @@ describe("real bid rows (read-only)", () => {
       for (let i = 0; i < PAGE + 3; i++) expect(ids).toContain(`r${pad(i)}`);
       expect(ids).toHaveLength(PAGE + 3);
     }
+  });
+
+  it("a row returned on two pages (page boundary sent again) is listed once: rows are kept by id", async () => {
+    const table = Array.from({ length: PAGE + 2 }, (_, i) => row(i));
+    const { client } = fakeTable(table, () => {}, true); // server sends the last row of page 1 again on page 2
+    const ids = (await fetchOpenBids(client, NOW)).map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toHaveLength(PAGE + 2);
   });
 
   it("surfaces a read error instead of showing zero rows as real", async () => {
