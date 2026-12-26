@@ -1,5 +1,6 @@
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { cn } from "@/lib/utils";
+import { COMPANY } from "@/lib/companyFacts";
 
 // Faith and Harmony LLC area. Its own shell and menu, separate from the Sentinel
 // admin shell (Missions, Clients, Quotes). FH records never appear in Sentinel
@@ -26,10 +27,15 @@ export default function FHLayout() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3">
           <div className="min-w-0">
             <p className="text-lg font-semibold" style={{ color: FH_GOLD }}>
-              Faith and Harmony LLC
+              {COMPANY.legalName}
             </p>
             <p className="text-xs text-white/80">
-              Contracts · SBA-certified SDVOSB · UEI JBPVN2EFN6S7 · CAGE 20CX8
+              Contracts · SBA-certified SDVOSB · UEI {COMPANY.uei} · CAGE {COMPANY.cage}
+            </p>
+            <p className="text-xs text-white/80" data-testid="fh-contact">
+              <a href={COMPANY.phoneHref} className="underline-offset-2 hover:underline">{COMPANY.phoneDisplay}</a>
+              {" · "}
+              <a href={`mailto:${COMPANY.email}`} className="underline-offset-2 hover:underline">{COMPANY.email}</a>
             </p>
           </div>
           <Link to="/admin" className="text-xs text-white/80 underline-offset-2 hover:underline">
