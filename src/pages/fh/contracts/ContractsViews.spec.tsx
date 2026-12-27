@@ -13,7 +13,8 @@ vi.mock("./realBids", async () => {
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AllOpenBids, ContractsBoard, ContractsCalendar, ContractsDetail, ContractsDirectory, ContractsInbox, CorrespondenceIndex } from "./index";
-import FHLayout, { FH_MENU } from "../FHLayout";
+import FHLayout from "../FHLayout";
+import { FH_MENU } from "../fhMenu";
 import { filterOpenBids } from "./FhPages";
 import { countdown, inboxBucket, possibleDuplicates, rankByDeadline } from "./ContractsViews";
 import { ALL_OPEN_BIDS, OPPORTUNITIES, isVeteranSetAside, type SyntheticOpportunity } from "./fixtures";

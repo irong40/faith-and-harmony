@@ -19,7 +19,7 @@ import {
   type SyntheticOpportunity,
 } from "./fixtures";
 import { OwnerIncomeCard, SafeDrawCard } from "./OwnerIncomeCards";
-import { FH_BASE } from "@/pages/fh/FHLayout";
+import { FH_BASE } from "@/pages/fh/fhMenu";
 import { hasNewReply, workspaceFor } from "./workspaceFixtures";
 import { WorkspacePanel, CorrespondenceTab, NotesTab, FilesTab } from "./Workspace";
 import { READ_ONLY_BANNER, useOpenBids } from "./realBids";

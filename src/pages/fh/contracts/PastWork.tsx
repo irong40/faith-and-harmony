@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Search } from "lucide-react";
 import PageShell from "@/components/admin/PageShell";
 import { Badge } from "@/components/ui/badge";
-import { FH_BASE } from "@/pages/fh/FHLayout";
+import { FH_BASE } from "@/pages/fh/fhMenu";
 import { FhNumber, SyntheticBanner, Unknown } from "./ContractsViews";
 import { shortDay } from "./ContractMgmtTabs";
 import { searchPastWork, usd, type PastWork as Row } from "./contractMgmt";

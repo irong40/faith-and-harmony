@@ -8,22 +8,9 @@ import { COMPANY } from "@/lib/companyFacts";
 // cowork-context/business-facts.md.
 export const FH_PURPLE = "#2B0A3D";
 export const FH_GOLD = "#DFAE62";
-export const FH_BASE = "/fh/contracts";
-
-// Production release 1 (read-only desk): only the two screens that read real
-// bd_opportunities rows are in the menu. Board, Calendar, Correspondence,
-// Directory and Past work still show SYNTHETIC records, so they stay out of the
-// menu and their routes send the user back to the Inbox until
-// 2026-12-26-adam-fh-desk-actions connects each one to real records
-// (phase2-readonly-desk-results.md, step 5).
-export const FH_MENU = [
-  { to: FH_BASE, label: "Inbox", end: true },
-  { to: `${FH_BASE}/bids`, label: "All open bids" },
-] as const;
-
-// Paths under /fh/contracts that are not released yet. App.tsx redirects each
-// to the Inbox.
-export const FH_UNRELEASED_PATHS = ["board", "calendar", "correspondence", "directory", "search"] as const;
+// The menu, base path and unreleased paths live in ./fhMenu (release 1 notes
+// there), so pages and App.tsx read them without importing this shell.
+import { FH_MENU } from "./fhMenu";
 
 export default function FHLayout() {
   return (

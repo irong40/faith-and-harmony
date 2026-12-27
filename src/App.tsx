@@ -31,11 +31,8 @@ const Terms = lazy(() => import("./pages/Terms"));
 const AdminLayout = lazy(() => import("./pages/admin/AdminLayout"));
 const Dashboard = lazy(() => import("./pages/admin/Dashboard"));
 const Office = lazy(() => import("./pages/admin/Office"));
-const ContractsInbox = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsInbox })));
-const ContractsDetail = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsDetail })));
-const AllOpenBids = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.AllOpenBids })));
 const FHLayout = lazy(() => import("./pages/fh/FHLayout"));
-import { FH_UNRELEASED_PATHS } from "./pages/fh/FHLayout";
+import { fhContractsRoutes } from "./pages/fh/fhRoutes";
 const ServiceRequests = lazy(() => import("./pages/admin/ServiceRequests"));
 const DroneJobs = lazy(() => import("./pages/admin/DroneJobs"));
 const DroneJobDetail = lazy(() => import("./pages/admin/DroneJobDetail"));
@@ -159,15 +156,10 @@ const App = () => (
                   </ProtectedRoute>
                 }
               >
-                <Route index element={<Navigate to="/fh/contracts" replace />} />
-                <Route path="contracts" element={<ContractsInbox />} />
-                <Route path="contracts/bids" element={<AllOpenBids />} />
-                {/* Release 1: the synthetic screens are not released. Each
-                    path goes back to the Inbox (FH_UNRELEASED_PATHS). */}
-                {FH_UNRELEASED_PATHS.map((p) => (
-                  <Route key={p} path={`contracts/${p}`} element={<Navigate to="/fh/contracts" replace />} />
-                ))}
-                <Route path="contracts/:opportunityId" element={<ContractsDetail />} />
+                {/* Release 1: only the Inbox and All open bids. The synthetic
+                    screens and the detail page go back to the Inbox
+                    (src/pages/fh/fhRoutes.tsx, tested in FHLayout.spec.tsx). */}
+                {fhContractsRoutes()}
               </Route>
 
               {/* Admin routes — nested under the persistent AdminLayout shell.

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DisabledAction, Unknown } from "./ContractsViews";
-import { FH_BASE } from "@/pages/fh/FHLayout";
+import { FH_BASE } from "@/pages/fh/fhMenu";
 import { workspaceFor, type YourPart } from "./workspaceFixtures";
 
 function day(iso: string | null): string {
