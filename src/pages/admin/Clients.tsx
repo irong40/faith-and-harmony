@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,6 +83,24 @@ export function resolveClientTab(raw: string | null): ClientTab {
   return raw === "messages" ? "messages" : "clients";
 }
 
+/**
+ * Header count. The list hides inactive clients unless asked, so the count
+ * says which clients it counts: "5 active clients" by default, "15 clients"
+ * with inactive shown, and "... match your search" while searching.
+ */
+export function clientCountLabel(total: number, showInactive: boolean, searching: boolean): string {
+  const noun = total === 1 ? "client" : "clients";
+  const kind = showInactive ? noun : `active ${noun}`;
+  if (!searching) return `${total} ${kind}`;
+  return `${total} ${kind} ${total === 1 ? "matches" : "match"} your search`;
+}
+
+/** Empty-list text. With inactive hidden, an empty list does not mean "no clients". */
+export function emptyClientsText(showInactive: boolean, searching: boolean): string {
+  if (searching) return `No ${showInactive ? "clients" : "active clients"} match your search.`;
+  return showInactive ? "No clients yet." : "No active clients. Inactive clients are hidden.";
+}
+
 export default function Clients() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -92,6 +110,7 @@ export default function Clients() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
 
   // The tab lives in the URL because notifications.link points straight at
   // /admin/messages?conversation=<uuid>, which lands here as ?tab=messages.
@@ -193,7 +212,12 @@ export default function Clients() {
   };
 
   const handleSuccess = () => {
-    refetch();
+    // A save changes rows that other cached views also hold: the other side of
+    // the inactive toggle, an earlier search, another page. refetch() renewed
+    // only the current key, so those views kept pre-edit rows for staleTime,
+    // and ClientFormDialog pre-fills from the row, so saving from a stale row
+    // wrote the old values back. Invalidate every ["clients", ...] entry.
+    queryClient.invalidateQueries({ queryKey: ["clients"] });
     setPage(0);
   };
 
@@ -203,7 +227,7 @@ export default function Clients() {
       description={
         tab === "messages"
           ? "Customer conversations"
-          : `${total} ${total === 1 ? "client" : "clients"} total`
+          : clientCountLabel(total, showInactive, Boolean(search.trim()))
       }
       icon={Users}
       width="wide"
@@ -296,7 +320,8 @@ export default function Clients() {
               ) : clients.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} className="text-center py-8 text-muted-foreground">
-                    {search ? "No clients match your search." : "No clients yet. Add one to get started."}
+                    {emptyClientsText(showInactive, Boolean(search.trim()))}
+                    {!search.trim() && showInactive ? " Add one to get started." : ""}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -406,7 +431,7 @@ export default function Clients() {
             </div>
           ) : clients.length === 0 ? (
             <p className="text-center py-8 text-muted-foreground">
-              {search ? "No clients match your search." : "No clients yet."}
+              {emptyClientsText(showInactive, Boolean(search.trim()))}
             </p>
           ) : (
             clients.map((client) => {
