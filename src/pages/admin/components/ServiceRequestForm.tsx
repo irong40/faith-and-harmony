@@ -15,6 +15,7 @@ import { useToast } from "@/hooks/use-toast";
 import { BUDGET_RANGES, CONTACT_METHODS, HOW_HEARD_OPTIONS, ServiceCode } from "@/data/services";
 import { ConditionalFields } from "@/components/service-request/ConditionalFields";
 import type { Enums, Json } from "@/integrations/supabase/types";
+import { sentinelServiceOptions } from "@/lib/businessSide";
 
 interface Service {
   id: string;
@@ -99,10 +100,11 @@ export default function ServiceRequestForm({
         .select("id, code, name")
         .eq("active", true)
         .order("name");
-      if (data) setServices(data);
+      // Sentinel request form: drone services only (Adam 2026-12-24 #0).
+      if (data) setServices(sentinelServiceOptions(data, initialData?.service_id));
     };
     fetchServices();
-  }, []);
+  }, [initialData?.service_id]);
 
   const handleInputChange = (field: string, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
