@@ -20,7 +20,13 @@ const vectors = JSON.parse(
 ) as {
   synthetic: boolean;
   conventions: { receipt_delay_weeks: number };
-  cases: Array<{ id: string; kind: string; inputs: Record<string, unknown>; expected: Record<string, unknown> }>;
+  cases: Array<{
+    id: string;
+    kind: string;
+    title: string;
+    inputs: Record<string, unknown>;
+    expected: Record<string, unknown>;
+  }>;
 };
 
 const enterpriseCases = vectors.cases.filter((c) => c.kind === "enterprise");

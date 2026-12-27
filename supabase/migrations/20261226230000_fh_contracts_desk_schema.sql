@@ -1,7 +1,7 @@
--- F&H Contracts desk: schema fh (additive only). Job 2026-12-26-adam-fh-desk-schema-fix-part5.
--- Source: agent-office/reports/2026-12-24-fh-contracting-desk/schema-proposal.sql (sha256 fdcba4c920c8d499...),
--- lines 43-3104: the tested body without its BEGIN and its ROLLBACK guard. The migration runner
--- supplies the transaction. Tested from an empty local database on 2026-12-26 (tests/local-stack/part5-rerun/).
+-- F&H Contracts desk: schema fh (additive only). Job 2026-12-26-adam-fh-desk-schema-fix-part5, release1 r1 rework (qcheck r0 findings 2-4).
+-- Source: agent-office/reports/2026-12-24-fh-contracting-desk/schema-proposal.sql (sha256 fb3fb6c193877b8a...),
+-- lines 43-3131: the tested body without its BEGIN and its ROLLBACK guard. The migration runner
+-- supplies the transaction. Tested from an empty local database on 2026-12-26 (tests/local-stack/r1-rerun/ and r1-rerun/migration-compare/).
 -- Adds schema fh and the objects inside it, plus one function public.desk_supplier_w9_on_file(uuid).
 -- No existing public table, column, policy or function is altered. Nothing is granted to anon or public.
 -- Holds no test data. Its only rows are reference rows: fh.desk_settings (reminder days) and
@@ -374,9 +374,20 @@ begin
   if not public.has_role(new.approved_by, 'admin'::public.app_role) then
     raise exception 'contract_approvals: approver % does not hold the admin role', new.approved_by;
   end if;
+  -- release1 r1: the subject ids, approved_at and the note are frozen too, and a void is final
+  -- (no un-void, no rewrite of when or why it was voided).
   if tg_op = 'UPDATE' and (new.revision_hash <> old.revision_hash or new.approved_by <> old.approved_by
-                           or new.kind <> old.kind) then
+                           or new.kind <> old.kind
+                           or new.bid_revision_id is distinct from old.bid_revision_id
+                           or new.supplier_po_id  is distinct from old.supplier_po_id
+                           or new.invoice_id      is distinct from old.invoice_id
+                           or new.approved_at     is distinct from old.approved_at
+                           or new.approval_note   is distinct from old.approval_note) then
     raise exception 'contract_approvals: an approval is immutable except for voiding';
+  end if;
+  if tg_op = 'UPDATE' and old.voided_at is not null
+     and (new.voided_at is distinct from old.voided_at or new.void_reason is distinct from old.void_reason) then
+    raise exception 'contract_approvals: a voided approval stays void; record a new approval instead';
   end if;
   if new.kind = 'bid_submission' then
     select revision_hash into v_hash from fh.bid_packet_revisions where id = new.bid_revision_id;
@@ -929,6 +940,11 @@ begin
   select * into par from fh.contracts where id = p_parent for update;
   if not found then raise exception 'contract % not found', p_parent; end if;
   if par.parent_contract_id is not null then raise exception 'a task order cannot have task orders'; end if;
+  -- release1 r1: the suffix is two digits (the column check also caps last_task_order_seq at 99);
+  -- refuse by name here so lpad can never truncate a 3-digit seq into a repeated number.
+  if par.last_task_order_seq >= 99 then
+    raise exception 'contract %: task order suffix is full (99)', par.fh_number;
+  end if;
   update fh.contracts set last_task_order_seq = last_task_order_seq + 1 where id = p_parent
   returning last_task_order_seq into seq;
   insert into fh.contracts (fh_number, parent_contract_id, task_order_seq, title, buyer_agency,
@@ -1015,7 +1031,17 @@ create or replace function fh.desk_pursuits_one_per_group()
 returns trigger language plpgsql set search_path = fh, public as $$
 declare k text;
 begin
+  -- release1 r1: on UPDATE the check runs when the row is (or becomes) live or is re-pointed;
+  -- archiving or declining a row never needs it. On INSERT it always runs (never duplicate).
+  if tg_op = 'UPDATE' and new.bd_opportunity_id is not distinct from old.bd_opportunity_id
+     and (new.archived_at is not null or new.pursuit_status in ('declined','expired','withdrawn')) then
+    return new;
+  end if;
   select g.k2_key into k from fh.v_opportunity_groups g where g.bd_opportunity_id = new.bd_opportunity_id;
+  -- release1 r1: serialize writers per group so two concurrent inserts cannot both pass the check.
+  if k is not null and k <> '|' then
+    perform pg_advisory_xact_lock(hashtext('fh.desk_pursuits_one_per_group'), hashtext(k));
+  end if;
   if k is not null and k <> '|' and exists (
        select 1 from fh.desk_pursuits p join fh.v_opportunity_groups g on g.bd_opportunity_id = p.bd_opportunity_id
         where g.k2_key = k and p.id <> new.id and p.archived_at is null
@@ -1025,7 +1051,8 @@ begin
   return new;
 end;
 $$;
-create trigger desk_pursuits_one_per_group_trg before insert or update of bd_opportunity_id on fh.desk_pursuits
+create trigger desk_pursuits_one_per_group_trg
+  before insert or update of bd_opportunity_id, pursuit_status, archived_at on fh.desk_pursuits
   for each row execute function fh.desk_pursuits_one_per_group();
 -- B-6: a revision records which notice it answered (phase 2 guard compares with the group's current notice).
 alter table fh.bid_packet_revisions add column notice_id uuid references public.bd_opportunities(id) on delete restrict;
