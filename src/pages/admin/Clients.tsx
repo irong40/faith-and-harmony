@@ -86,6 +86,9 @@ export function resolveClientTab(raw: string | null): ClientTab {
 export default function Clients() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
+  // Inactive clients (the hidden test clients among them, Adam decision
+  // 2026-12-24 #0) stay off the list unless asked for. Nothing is deleted.
+  const [showInactive, setShowInactive] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -110,7 +113,7 @@ export default function Clients() {
   const PAGE_SIZE = 20;
 
   const { data, isLoading, refetch } = useQuery({
-    queryKey: ["clients", page, search],
+    queryKey: ["clients", page, search, showInactive],
     queryFn: async () => {
       let query = supabase
         .from("clients")
@@ -126,6 +129,10 @@ export default function Clients() {
         )
         .order("name")
         .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
+
+      if (!showInactive) {
+        query = query.eq("is_active", true);
+      }
 
       if (search.trim()) {
         query = query.or(
@@ -247,6 +254,18 @@ export default function Clients() {
               aria-label="Search clients"
             />
           </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2"
+            aria-pressed={showInactive}
+            onClick={() => {
+              setShowInactive((v) => !v);
+              setPage(0);
+            }}
+          >
+            {showInactive ? "Hide inactive clients" : "Show inactive clients"}
+          </Button>
         </div>
 
         {/* Desktop Table */}
