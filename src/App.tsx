@@ -32,14 +32,10 @@ const AdminLayout = lazy(() => import("./pages/admin/AdminLayout"));
 const Dashboard = lazy(() => import("./pages/admin/Dashboard"));
 const Office = lazy(() => import("./pages/admin/Office"));
 const ContractsInbox = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsInbox })));
-const ContractsDirectory = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsDirectory })));
 const ContractsDetail = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsDetail })));
 const AllOpenBids = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.AllOpenBids })));
-const ContractsBoard = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsBoard })));
-const ContractsCalendar = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.ContractsCalendar })));
-const CorrespondenceIndex = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.CorrespondenceIndex })));
-const PastWork = lazy(() => import("./pages/fh/contracts").then((m) => ({ default: m.PastWork })));
 const FHLayout = lazy(() => import("./pages/fh/FHLayout"));
+import { FH_UNRELEASED_PATHS } from "./pages/fh/FHLayout";
 const ServiceRequests = lazy(() => import("./pages/admin/ServiceRequests"));
 const DroneJobs = lazy(() => import("./pages/admin/DroneJobs"));
 const DroneJobDetail = lazy(() => import("./pages/admin/DroneJobDetail"));
@@ -166,11 +162,11 @@ const App = () => (
                 <Route index element={<Navigate to="/fh/contracts" replace />} />
                 <Route path="contracts" element={<ContractsInbox />} />
                 <Route path="contracts/bids" element={<AllOpenBids />} />
-                <Route path="contracts/board" element={<ContractsBoard />} />
-                <Route path="contracts/calendar" element={<ContractsCalendar />} />
-                <Route path="contracts/correspondence" element={<CorrespondenceIndex />} />
-                <Route path="contracts/directory" element={<ContractsDirectory />} />
-                <Route path="contracts/search" element={<PastWork />} />
+                {/* Release 1: the synthetic screens are not released. Each
+                    path goes back to the Inbox (FH_UNRELEASED_PATHS). */}
+                {FH_UNRELEASED_PATHS.map((p) => (
+                  <Route key={p} path={`contracts/${p}`} element={<Navigate to="/fh/contracts" replace />} />
+                ))}
                 <Route path="contracts/:opportunityId" element={<ContractsDetail />} />
               </Route>
 

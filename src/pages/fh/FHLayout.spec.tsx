@@ -36,3 +36,30 @@ describe("FH shell company facts (WS-2)", () => {
     expect(text).not.toContain("sentinelaerial.com");
   });
 });
+
+// Release 1 (phase2-readonly-desk-results.md, step 5): production shows only the
+// two screens that read real bd_opportunities rows.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { within } from "@testing-library/react";
+import { FH_MENU, FH_UNRELEASED_PATHS } from "./FHLayout";
+
+describe("FH release 1 menu (read-only desk)", () => {
+  it("the menu holds only Inbox and All open bids", () => {
+    expect(FH_MENU.map((m) => m.label)).toEqual(["Inbox", "All open bids"]);
+    expect(FH_MENU.map((m) => m.to)).toEqual(["/fh/contracts", "/fh/contracts/bids"]);
+  });
+  it("the rendered nav shows only those two links", () => {
+    shell();
+    const nav = screen.getByRole("navigation", { name: "Faith and Harmony contracts" });
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Inbox", "All open bids"]);
+  });
+  it("App.tsx renders no synthetic screen and redirects each unreleased path to the Inbox", () => {
+    const app = readFileSync(resolve(__dirname, "../../App.tsx"), "utf8");
+    for (const c of ["ContractsBoard", "ContractsCalendar", "CorrespondenceIndex", "ContractsDirectory", "PastWork"]) {
+      expect(app).not.toContain(`<${c} />`);
+    }
+    expect([...FH_UNRELEASED_PATHS]).toEqual(["board", "calendar", "correspondence", "directory", "search"]);
+    expect(app).toMatch(/FH_UNRELEASED_PATHS\.map\(\(p\) => \(\s*<Route key=\{p\} path=\{`contracts\/\$\{p\}`\} element=\{<Navigate to="\/fh\/contracts" replace \/>\} \/>/);
+  });
+});
