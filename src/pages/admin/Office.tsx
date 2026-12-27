@@ -55,6 +55,9 @@ import {
   type OfficeEscalation,
   type OfficeJob,
   type OfficeMarketplace,
+  canClear,
+  clearedIds,
+  pastMissionIds,
   type OfficeMessage,
   type OfficeMessageKind,
   type OfficeMission,
@@ -68,7 +71,7 @@ import {
 // Office — what the agents are doing, and what needs Adam's call.
 //
 // Read path: one snapshot row the desktop sync pushes every 5 minutes.
-// Write path: rows in office_inbox (answer, directive, release, interest, decline) that the same
+// Write path: rows in office_inbox (answer, directive, release, interest, decline, clear) that the same
 // sync collects. This page never reaches the agents directly, so everything it
 // shows is "as of the last report" and says how old that report is. The one
 // exception is the office floor: presence rows the agents write as they work,
@@ -265,7 +268,9 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState<OfficeMessageKind | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const tabs = missionTabs(market.missions ?? [], messages);
+  const cleared = clearedIds(messages);
+  const shown = (market.missions ?? []).filter((m) => !cleared.has(m.id));
+  const tabs = missionTabs(shown, messages);
   const open = tabs.new;
   const lastSend = messages.find((m) => m.kind === "interest");
   const feedOk = market.status === "ok";
@@ -295,6 +300,20 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
       setBusy(null);
     }
   };
+  // Clear changes our list only: it writes a `clear` row and sends nothing to FlyGuys.
+  const clearMissions = async (ids: string[]) => {
+    if (!ids.length || busy) return;
+    setBusy("clear");
+    setFailed(null);
+    try {
+      await send.mutateAsync({ kind: "clear", body: ids.join(",") });
+    } catch (error) {
+      setFailed(`Not cleared. ${errorText(error)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const pastIds = pastMissionIds(tabs);
   const pickFlyable = () =>
     setPicked((p) => [...new Set([...p.filter((id) => openIds.has(id)), ...open.filter(flyableNow).map((m) => m.id)])]);
 
@@ -302,7 +321,7 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
     market.source ?? "FlyGuys",
     market.pulled_at ? `pulled ${ago(market.pulled_at)}` : null,
     market.total_open != null ? `${market.total_open} open nationwide` : null,
-    feedOk ? `${(market.missions ?? []).length} near you` : "missions unknown",
+    feedOk ? `${shown.length} near you` : "missions unknown",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -358,6 +377,16 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
             </Button>
             <Button size="sm" onClick={() => sendMissions("interest", live)} disabled={!feedOk || !live.length || !!busy}>
               {busy === "interest" ? "Sending" : `I'm interested${live.length ? ` (${live.length})` : ""}`}
+            </Button>
+          </div>
+        )}
+        {!isNew && (
+          <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 p-2">
+            <p className="mr-auto text-xs text-muted-foreground">
+              Clearing changes our list only. Nothing is sent to FlyGuys.
+            </p>
+            <Button size="sm" variant="outline" onClick={() => clearMissions(pastIds)} disabled={!pastIds.length || !!busy}>
+              {busy === "clear" ? "Clearing" : `Clear all past missions${pastIds.length ? ` (${pastIds.length})` : ""}`}
             </Button>
           </div>
         )}
@@ -468,6 +497,18 @@ function Marketplace({ market, messages, send }: { market: OfficeMarketplace; me
                           <>
                             <Pill tone={st.tone}>{st.label}</Pill>
                             <MissionNotes mission={m} />
+                            {canClear(m) && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="mt-1 h-7 px-2 text-xs"
+                                disabled={!!busy}
+                                onClick={() => clearMissions([m.id])}
+                                aria-label={`Clear mission ${m.id}`}
+                              >
+                                Clear
+                              </Button>
+                            )}
                           </>
                         )}
                       </td>
@@ -1551,7 +1592,11 @@ export default function Office() {
   const activity = snapshot.activity ?? [];
   const quoteTotal = Object.values(crm?.quotes?.by_status ?? {}).reduce((n, v) => n + v, 0);
   const market = snapshot.marketplace;
-  const marketTabs = market ? missionTabs(market.missions ?? [], messages) : null;
+  // Cleared missions leave the Inbox and the badges too, not only the Marketplace table (qcheck r0 C2).
+  const marketCleared = clearedIds(messages);
+  const marketTabs = market
+    ? missionTabs((market.missions ?? []).filter((m) => !marketCleared.has(m.id)), messages)
+    : null;
   const inbox = buildInbox({
     decisions: open,
     calls: openCalls,

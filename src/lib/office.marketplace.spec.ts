@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   airspaceTone,
+  canClear,
+  captureDate,
+  capturePassed,
+  clearedIds,
+  missionTabs,
+  pastMissionIds,
   flyableNow,
   interestPending,
   missionStatusTone,
@@ -122,5 +128,67 @@ describe("splitMissions", () => {
 describe("missionStatusTone", () => {
   it("flags a possible award for attention", () => {
     expect(missionStatusTone("possible_award").tone).toBe("warn");
+  });
+});
+
+describe("clear helpers (2026-12-25)", () => {
+  const now = new Date(2026, 11, 25);
+  it("reads M/D/YY capture dates and never calls an unreadable one past", () => {
+    expect(capturePassed(mission("1", { capture: "10/23/26" }), now)).toBe(true);
+    expect(capturePassed(mission("2", { capture: "12/25/26" }), now)).toBe(false);
+    expect(capturePassed(mission("3", { capture: "12/26/26" }), now)).toBe(false);
+    expect(capturePassed(mission("4", { capture: "?" }), now)).toBe(false);
+    expect(capturePassed(mission("5", { capture: null }), now)).toBe(false);
+    expect(capturePassed(mission("6", { capture: "13/45/26" }), now)).toBe(false);
+  });
+  it("refuses a date that rolls over, even when the rolled date would be past (qcheck r0 M8)", () => {
+    // 2/30/26 would roll to 3/2/26 and 13/45/25 to 2/14/26, both before 12/25/26.
+    expect(captureDate("2/30/26")).toBeNull();
+    expect(captureDate("13/45/25")).toBeNull();
+    expect(capturePassed(mission("7", { capture: "2/30/26" }), now)).toBe(false);
+    expect(capturePassed(mission("8", { capture: "13/45/25" }), now)).toBe(false);
+    expect(captureDate("2/28/26")?.getDate()).toBe(28);
+  });
+  it("offers Clear only for interested, unknown and finished missions, never the paid and flown ones", () => {
+    expect(canClear(mission("1", { status: "interested" }))).toBe(true);
+    expect(canClear(mission("2", { status: "unknown" }))).toBe(true);
+    expect(canClear(mission("3", { status: "lost" }))).toBe(true);
+    expect(canClear(mission("4", { status: "open" }))).toBe(false);
+    expect(canClear(mission("5", { status: "possible_award" }))).toBe(false);
+    expect(canClear(mission("169802", { status: "interested" }))).toBe(false);
+    expect(canClear(mission("168637", { status: "lost" }))).toBe(false);
+  });
+  it("clear-all takes every past mission outside New, whatever its status, but never a protected one", () => {
+    const missions = [
+      mission("1", { status: "interested", capture: "10/23/26" }),
+      mission("2", { status: "interested", capture: "12/30/26" }),
+      mission("3", { status: "open", capture: "10/23/26" }),
+      mission("169802", { status: "interested", capture: "10/23/26" }),
+      mission("5", { status: "unknown", capture: "bad" }),
+      // qcheck r0: past mission_email missions (live 167525, 169191, 170740) are cleared;
+      // the protected mission_email 168637 is not.
+      mission("167525", { status: "mission_email", capture: "11/17/26" }),
+      mission("168637", { status: "mission_email", capture: "11/7/26" }),
+      mission("9", { status: "possible_award", capture: "11/20/26" }),
+      mission("10", { status: "lost", capture: "11/20/26" }),
+      mission("11", { status: "declined", capture: "11/20/26" }),
+      // An open mission with a pending interest shows in Waiting, so it is past and clearable too.
+      mission("12", { status: "open", capture: "11/20/26" }),
+    ];
+    const tabs = missionTabs(missions, [msg("12", { kind: "interest" })]);
+    expect(pastMissionIds(tabs, now).sort()).toEqual(["1", "10", "11", "12", "167525", "9"].sort());
+  });
+  it("hides ids from clear messages at once, but not from a refused or failed one", () => {
+    const ids = clearedIds([
+      msg("1,2", { kind: "clear" }),
+      msg("3", { kind: "clear", ledger_line: "REFUSED: protected" }),
+      msg("5", { kind: "clear", ledger_line: "FAILED clear: disk full" }),
+      msg("4", { kind: "interest" }),
+    ]);
+    expect([...ids].sort()).toEqual(["1", "2"]);
+  });
+  it("never hides a protected id, even when a clear row names it (Codex C1)", () => {
+    const ids = clearedIds([msg("167155,168637, 168933 169802", { kind: "clear" })]);
+    expect([...ids]).toEqual(["167155"]);
   });
 });
