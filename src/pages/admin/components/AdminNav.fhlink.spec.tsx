@@ -68,6 +68,42 @@ describe("AdminNav F&H Contracts link", () => {
     });
   }
 
+  // qcheck r0 F1: overflow-x-auto makes overflow-y auto too, so a nav exactly as tall
+  // as its buttons clips their focus ring (ring width + ring offset, drawn outside the
+  // button). The scroller needs at least that much padding on every side.
+  it("desktop scroller leaves room for the whole keyboard focus ring", () => {
+    setWidth(1280);
+    renderNav();
+    const nav = screen.getAllByRole("navigation", { name: "Primary" })[0];
+    const navClasses = nav.className.split(/\s+/);
+    expect(navClasses.some((c) => /^overflow(-[xy])?-(auto|scroll|hidden)$/.test(c))).toBe(true);
+
+    const px = (prefix: string, unit: number) => {
+      // Tailwind spacing scale: 1 = 4px; ring widths are already px.
+      const hit = navClasses
+        .map((c) => c.match(new RegExp(`^${prefix}-(\\d+(?:\\.\\d+)?)$`)))
+        .find(Boolean);
+      return hit ? Number(hit[1]) * unit : 0;
+    };
+    const pad = (side: "t" | "b" | "l" | "r") => {
+      const axis = side === "t" || side === "b" ? "py" : "px";
+      return Math.max(px("p", 4), px(axis, 4), px(`p${side}`, 4));
+    };
+
+    const buttons = within(nav).getAllByRole("button");
+    expect(buttons.length).toBeGreaterThanOrEqual(7);
+    for (const button of buttons) {
+      const cls = button.className.split(/\s+/);
+      const ringW = cls.map((c) => c.match(/^focus-visible:ring-(\d+)$/)).find(Boolean);
+      const ringOff = cls.map((c) => c.match(/^focus-visible:ring-offset-(\d+)$/)).find(Boolean);
+      const need = (ringW ? Number(ringW[1]) : 0) + (ringOff ? Number(ringOff[1]) : 0);
+      expect(need).toBeGreaterThan(0);
+      for (const side of ["t", "b", "l", "r"] as const) {
+        expect(pad(side), `nav padding-${side} vs focus ring of "${button.textContent}"`).toBeGreaterThanOrEqual(need);
+      }
+    }
+  });
+
   it("mobile drawer has the link, same-origin, beside Office, with the rest intact", () => {
     setWidth(390);
     renderNav();

@@ -367,7 +367,7 @@ export default function AdminNav() {
 
             {/* Desktop areas */}
             <nav
-              className="hidden min-w-0 items-center gap-1 overflow-x-auto md:flex"
+              className="hidden min-w-0 items-center gap-1 overflow-x-auto p-1 md:flex"
               aria-label="Primary"
             >
               <Link to={HOME.href}>
