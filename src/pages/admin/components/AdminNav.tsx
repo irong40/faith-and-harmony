@@ -117,6 +117,11 @@ const HOME: NavItem = { href: "/admin", label: "Dashboard", icon: LayoutDashboar
 // no sections, and it is where an admin lands after signing in.
 const OFFICE: NavItem = { href: "/admin/office", label: "Office", icon: Radar };
 
+// The Faith and Harmony contracts desk. A same-origin router link to /fh, which
+// stays behind ProtectedRoute requireAdmin in App.tsx. FHLayout already links
+// back here ("Sentinel admin" -> /admin).
+const FH_CONTRACTS: NavItem = { href: "/fh", label: "F&H Contracts", icon: Building2 };
+
 const SETTINGS_ITEMS: NavItem[] = [
   { href: "/admin/settings", label: "Integrations", icon: SettingsIcon },
   { href: "/admin/settings/pricing", label: "Pricing & Billing", icon: DollarSign },
@@ -275,6 +280,14 @@ export default function AdminNav() {
                     <OFFICE.icon className="h-4 w-4 shrink-0" />
                     {OFFICE.label}
                   </Link>
+                  <Link
+                    to={FH_CONTRACTS.href}
+                    className="mt-1 flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+                    aria-label="F&H Contracts (Faith and Harmony contracts desk)"
+                  >
+                    <FH_CONTRACTS.icon className="h-4 w-4 shrink-0" />
+                    {FH_CONTRACTS.label}
+                  </Link>
 
                   {AREAS.map((area) => {
                     const areaActive = activeArea?.key === area.key;
@@ -353,7 +366,10 @@ export default function AdminNav() {
             </Link>
 
             {/* Desktop areas */}
-            <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">
+            <nav
+              className="hidden min-w-0 items-center gap-1 overflow-x-auto md:flex"
+              aria-label="Primary"
+            >
               <Link to={HOME.href}>
                 <Button
                   variant={homeActive ? "default" : "ghost"}
@@ -374,6 +390,17 @@ export default function AdminNav() {
                 >
                   <OFFICE.icon className="h-4 w-4" />
                   {OFFICE.label}
+                </Button>
+              </Link>
+              <Link to={FH_CONTRACTS.href} className="shrink-0">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="gap-1.5 whitespace-nowrap"
+                  aria-label="F&H Contracts (Faith and Harmony contracts desk)"
+                >
+                  <FH_CONTRACTS.icon className="h-4 w-4" />
+                  {FH_CONTRACTS.label}
                 </Button>
               </Link>
 
