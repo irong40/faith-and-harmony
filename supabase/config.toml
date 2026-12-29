@@ -112,3 +112,12 @@ verify_jwt = false
 # no JWT, only the single-use review token whose sha256 is stored on the run.
 [functions.inspection-review]
 verify_jwt = false
+
+# generate-leads: only the service key or a signed-in admin (checked in code). Listed here so a CLI
+# deploy keeps verify_jwt off, as it is live; the code, not the gateway, is the gate.
+[functions.generate-leads]
+verify_jwt = false
+
+# governance-upload: gated by GOVERNANCE_UPLOAD_SECRET in the function environment (refuses when unset).
+[functions.governance-upload]
+verify_jwt = false
