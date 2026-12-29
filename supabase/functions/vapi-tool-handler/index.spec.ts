@@ -10,7 +10,7 @@
 // wrong — not a table restating its own contents.
 
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.190.0/testing/asserts.ts';
-import { handleGetPackagePricing, formatPriceAsWords } from './index.ts';
+import { handleGetPackagePricing, formatPriceAsWords } from './handler.ts';
 
 // Mirrors the LIVE catalogue, re-verified against drone_packages on
 // 2026-08-14. Two corrections were made that day:

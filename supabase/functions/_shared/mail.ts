@@ -48,6 +48,8 @@ export interface Mail {
   html: string;
   /** Resend sends one mail per key in 24 hours, so a replayed request sends nothing new. */
   idempotencyKey?: string;
+  /** Where a reply goes. Omitted = the sender. */
+  replyTo?: string;
 }
 /** Resolves to the Resend id. Throws if Resend refuses the mail. */
 export type SendMail = (mail: Mail) => Promise<string>;
@@ -76,7 +78,7 @@ export function resendSender(apiKey: string | undefined, fetcher: typeof fetch =
     const res = await fetcher("https://api.resend.com/emails", {
       method: "POST",
       headers,
-      body: JSON.stringify({ from: mail.from, to: [mail.to], subject: mail.subject, html: mail.html }),
+      body: JSON.stringify({ from: mail.from, to: [mail.to], subject: mail.subject, html: mail.html, ...(mail.replyTo ? { reply_to: mail.replyTo } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.id) {
@@ -84,5 +86,28 @@ export function resendSender(apiKey: string | undefined, fetcher: typeof fetch =
       throw new Error(`Resend refused the mail (${res.status} ${reason})`);
     }
     return data.id;
+  };
+}
+
+export interface TextMail {
+  from: string;
+  to: string[];
+  cc?: string[];
+  reply_to: string;
+  subject: string;
+  text: string;
+}
+/** Plain-text mail through the Resend REST API. Resolves to { error } when Resend refuses, like its client. */
+export function resendTextSender(apiKey: string | undefined, fetcher: typeof fetch = fetch) {
+  if (!apiKey) return null;
+  return async (mail: TextMail): Promise<{ error: { message: string } | null }> => {
+    const res = await fetcher("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(mail),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.id) return { error: { message: `Resend refused the mail (${res.status} ${[data?.name, data?.message].filter(Boolean).join(": ").slice(0, 200)})` } };
+    return { error: null };
   };
 }

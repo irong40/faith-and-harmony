@@ -121,3 +121,7 @@ verify_jwt = false
 # governance-upload: gated by GOVERNANCE_UPLOAD_SECRET in the function environment (refuses when unset).
 [functions.governance-upload]
 verify_jwt = false
+
+# parse-marketplace-offer: gated by MARKETPLACE_PARSE_SECRET in the function environment (refuses when unset).
+[functions.parse-marketplace-offer]
+verify_jwt = false
