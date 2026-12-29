@@ -157,7 +157,8 @@ export async function handleProposalEmail(req: Request, deps: ServiceDeps): Prom
       html: emailHtml,
     });
 
-    // Also send notification to admin
+    // Our own copy. The client already has the proposal, so a refused copy is
+    // logged, not returned: an error here makes the admin page send it again.
     await deps.sendMail({
       from: `Sentinel Aerial Inspections <${SAI.email}>`,
       to: SAI.email,
@@ -170,7 +171,7 @@ export async function handleProposalEmail(req: Request, deps: ServiceDeps): Prom
         <p><strong>Total:</strong> $${proposal.total.toLocaleString()}</p>
         <p><strong>Valid Until:</strong> ${esc(proposal.valid_until)}</p>
       `,
-    });
+    }).catch((error) => console.error("send-proposal-email admin copy failed:", error instanceof Error ? error.message : error));
 
     return json(200, { success: true });
   } catch (error: unknown) {

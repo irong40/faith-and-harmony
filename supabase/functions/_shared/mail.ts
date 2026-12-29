@@ -52,6 +52,19 @@ export interface Mail {
 /** Resolves to the Resend id. Throws if Resend refuses the mail. */
 export type SendMail = (mail: Mail) => Promise<string>;
 
+/** Try every mail, so one refused address never blocks the others. Throws if any was refused. */
+export async function sendAll(sendMail: SendMail, mails: Mail[]): Promise<void> {
+  const failures: string[] = [];
+  for (const mail of mails) {
+    try {
+      await sendMail(mail);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (failures.length) throw new Error(`${failures.length} of ${mails.length} mails refused: ${failures.join("; ")}`);
+}
+
 export function resendSender(apiKey: string | undefined, fetcher: typeof fetch = fetch): SendMail {
   return async (mail) => {
     if (!apiKey) throw new Error("RESEND_API_KEY not configured");

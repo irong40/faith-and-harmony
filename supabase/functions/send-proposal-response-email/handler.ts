@@ -2,7 +2,7 @@
 // token is the only input trusted: proposal, client, notes and the response
 // itself are read from the database, never from the request.
 
-import { corsHeaders, esc, isRecent, json, subjectLine } from "../_shared/mail.ts";
+import { corsHeaders, esc, isRecent, json, sendAll, subjectLine } from "../_shared/mail.ts";
 import type { ServiceDeps } from "../_shared/service.ts";
 
 // SAI Brand constants (matches sentinel-landing)
@@ -93,7 +93,8 @@ export async function handleProposalResponseEmail(req: Request, deps: ServiceDep
       return json(404, { error: "No recent response for this proposal" });
     }
     const action: string = proposal.status;
-    const customerNotes: string | null = proposal.customer_notes;
+    // The page saves notes only with these two; an approval can still carry old ones.
+    const customerNotes: string | null = action === "approved" ? null : proposal.customer_notes;
     const client = {
       name: proposal.service_requests.client_name,
       email: proposal.service_requests.client_email,
@@ -213,23 +214,24 @@ export async function handleProposalResponseEmail(req: Request, deps: ServiceDep
       </html>
     `;
 
-    // Send admin notification
-    await deps.sendMail({
+    await sendAll(deps.sendMail, [
+    // Admin notification
+    {
       from: `Sentinel Aerial Inspections <${SAI.email}>`,
       to: SAI.email,
       idempotencyKey: `${key}/admin`,
       subject: subjectLine(`${actionDetails.emoji} ${actionDetails.adminSubject} - ${proposal.proposal_number}`),
       html: adminHtml,
-    });
-
-    // Send customer confirmation
-    await deps.sendMail({
+    },
+    // Customer confirmation
+    {
       from: `Sentinel Aerial Inspections <${SAI.email}>`,
       to: client.email,
       idempotencyKey: `${key}/client`,
       subject: subjectLine(`${actionDetails.customerSubject} - ${proposal.proposal_number}`),
       html: customerHtml,
-    });
+    },
+    ]);
 
     return json(200, { success: true });
   } catch (error: unknown) {

@@ -3,7 +3,7 @@
 import { assert, assertEquals, assertFalse, assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { makeAuthorizer } from "./caller_auth.ts";
 import { esc, type Mail, resendSender, subjectLine } from "./mail.ts";
-import type { ServiceDeps } from "./service.ts";
+import { type ServiceDeps, serviceDeps } from "./service.ts";
 import { handleNotificationEmail } from "../notification-email/handler.ts";
 import { handleMessageNotification } from "../send-message-notification/handler.ts";
 import { handleTrackedEmail } from "../send-tracked-email/handler.ts";
@@ -25,13 +25,19 @@ function fakeDb(tables: Record<string, Row[]>, writes: Row[] = []) {
   return {
     from(table: string) {
       const filters: [string, unknown][] = [];
+      let columns: string[] = [];
       const hit = () => (tables[table] ?? []).find((r) => filters.every(([k, v]) => r[k] === v)) ?? null;
+      // Like the real one: a column that was not selected is not returned.
+      const pick = (r: Row | null) => r && Object.fromEntries(columns.map((c) => [c, r[c]]));
       const q = {
-        select: () => q,
+        select: (list = "") => {
+          columns = list.replace(/!inner\([^)]*\)/g, "").split(",").map((c) => c.trim());
+          return q;
+        },
         eq: (k: string, v: unknown) => (filters.push([k, v]), q),
         insert: (row: Row) => (writes.push({ table, ...row }), q),
         update: (row: Row) => (writes.push({ table, ...row }), q),
-        maybeSingle: () => Promise.resolve({ data: hit(), error: null }),
+        maybeSingle: () => Promise.resolve({ data: pick(hit()), error: null }),
         single: () => Promise.resolve({ data: { id: ID, tracking_id: "trk" }, error: null }),
         then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(ok),
       };
@@ -40,7 +46,7 @@ function fakeDb(tables: Record<string, Row[]>, writes: Row[] = []) {
   };
 }
 
-function setup(tables: Record<string, Row[]> = {}, fail = false) {
+function setup(tables: Record<string, Row[]> = {}, fail: boolean | string = false) {
   const mails: Mail[] = [], writes: Row[] = [];
   const deps: ServiceDeps = {
     db: fakeDb(tables, writes),
@@ -50,7 +56,7 @@ function setup(tables: Record<string, Row[]> = {}, fail = false) {
         Promise.resolve({ data: { user: ["admin", "pilot"].includes(jwt) ? { id: jwt } : null } }),
       isAdmin: (id) => Promise.resolve({ data: id === "admin" }),
     }),
-    sendMail: (m) => fail ? Promise.reject(new Error("refused")) : (mails.push(m), Promise.resolve("mail-id")),
+    sendMail: (m) => fail === true || fail === m.to ? Promise.reject(new Error("refused")) : (mails.push(m), Promise.resolve("mail-id")),
     now: () => NOW,
   };
   return { deps, mails, writes };
@@ -78,14 +84,15 @@ const messageBody = {
 const trackedBody = { leadId: ID, recipientEmail: "lead@example.com", subject: "Hi", body: `one\n${XSS}` };
 const conversations = [{ id: ID, customer_email: "customer@example.com" }];
 
+const OURS = "info@faithandharmonyllc.com", SAI = "info@sentinelaerialinspections.com";
 const gated = {
-  "send-proposal-email": [handleProposalEmail, proposalBody],
-  "send-service-request-emails": [handleServiceRequestEmails, requestBody],
-  "send-message-notification": [handleMessageNotification, messageBody],
-  "send-tracked-email": [handleTrackedEmail, trackedBody],
+  "send-proposal-email": [handleProposalEmail, proposalBody, ["client@example.com", SAI]],
+  "send-service-request-emails": [handleServiceRequestEmails, requestBody, ["client@example.com", OURS]],
+  "send-message-notification": [handleMessageNotification, messageBody, ["customer@example.com"]],
+  "send-tracked-email": [handleTrackedEmail, trackedBody, ["lead@example.com"]],
 } as const;
 
-for (const [name, [handler, body]] of Object.entries(gated)) {
+for (const [name, [handler, body, recipients]] of Object.entries(gated)) {
   Deno.test(`${name}: no key, the public key, an empty key and a non-admin all send nothing`, async () => {
     for (const [token, status] of [[undefined, 401], ["public-anon-key", 401], [" ", 401], ["pilot", 403]] as const) {
       const t = setup({ conversations });
@@ -97,7 +104,7 @@ for (const [name, [handler, body]] of Object.entries(gated)) {
     for (const token of ["admin", "service-key"]) {
       const t = setup({ conversations });
       assertEquals((await handler(post(body, token), t.deps)).status, 200);
-      assert(t.mails.length > 0);
+      assertEquals(t.mails.map((m) => m.to), [...recipients]);
       for (const m of t.mails) assertFalse(m.html.includes("<img src=x"));
     }
   });
@@ -136,7 +143,7 @@ Deno.test("send-tracked-email: a refused mail marks the tracking row failed and 
   assertFalse(t.writes.some((w) => w.table === "outreach_log" || w.status === "sent"));
 });
 
-const alertRow = { id: ID, user_email: "info@faithandharmonyllc.com", type: "voice_order", title: `Order ${XSS}`, body: XSS, link: "/admin/missions", created_at: RECENT };
+const alertRow = { id: ID, user_email: "info@faithandharmonyllc.com", type: "voice_order", title: `Order ${XSS}`, body: XSS, link: "/admin/missions", created_at: RECENT, send_email: true };
 // Exactly what the live trigger sends: an EMPTY bearer key and the row's fields.
 const fromTrigger = () => post({ ...alertRow, notification_id: ID }, undefined, { Authorization: "Bearer " });
 
@@ -167,6 +174,19 @@ Deno.test("notification-email: no row, a bad id or an old row sends nothing", as
     assertEquals(t.mails.length, 0);
   }
 });
+Deno.test("notification-email: a staff alert goes to the address on the row, and admin@ to the real inbox", async () => {
+  for (const [user_email, want] of [["staff@example.com", "staff@example.com"], ["admin@faithandharmonyllc.com", OURS], [null, OURS]]) {
+    const t = setup({ notifications: [{ ...alertRow, user_email }] });
+    await handleNotificationEmail(fromTrigger(), t.deps);
+    assertEquals(t.mails.map((m) => m.to), [want]);
+  }
+});
+Deno.test("notification-email: a row marked send_email=false is not mailed, and a null body is a 400", async () => {
+  const t = setup({ notifications: [{ ...alertRow, send_email: false }] });
+  assertEquals((await handleNotificationEmail(fromTrigger(), t.deps)).status, 200);
+  assertEquals((await handleNotificationEmail(post(null), t.deps)).status, 400);
+  assertEquals(t.mails.length, 0);
+});
 Deno.test("notification-email: a link that leaves our site is dropped", async () => {
   for (const link of ["//evil.example", ".evil.example", "/\\evil.example", "@evil.example", null]) {
     const t = setup({ notifications: [{ ...alertRow, link }] });
@@ -183,9 +203,9 @@ Deno.test("send-proposal-response-email: everything comes from the saved proposa
     assertEquals((await handleProposalResponseEmail(post(body), t.deps)).status, 200);
     assertEquals(t.mails.map((m) => m.to), ["info@sentinelaerialinspections.com", "client@example.com"]);
     assertStringIncludes(t.mails[1].subject, "Has Been Approved");
-    assertEquals(new Set(t.mails.map((m) => m.idempotencyKey)).size, 2);
+    const key = `proposal-response/${ID}/approved/${RECENT}`;
+    assertEquals(t.mails.map((m) => m.idempotencyKey), [`${key}/admin`, `${key}/client`]);
     for (const m of t.mails) {
-      assert(m.idempotencyKey);
       assertFalse(/PAY NOW|<img src=x/.test(m.html + m.subject));
     }
   }
@@ -200,6 +220,63 @@ Deno.test("send-proposal-response-email: a wrong token, no response yet or an ol
     const t = setup({ proposals: [row] });
     assertEquals((await handleProposalResponseEmail(post(body), t.deps)).status, status);
     assertEquals(t.mails.length, 0);
+  }
+});
+
+Deno.test("send-proposal-response-email: a decline carries the notes, an approval does not carry old ones", async () => {
+  for (const [status, shown] of [["declined", true], ["revision_requested", true], ["approved", false]] as const) {
+    const t = setup({ proposals: [{ ...saved, status, customer_notes: "price too high" }] });
+    await handleProposalResponseEmail(post({ token: TOKEN }), t.deps);
+    assertEquals(t.mails[0].html.includes("price too high"), shown, status);
+  }
+});
+
+Deno.test("one refused mail never blocks the other", async () => {
+  // Client address refused: our new-request alert still arrives, and the caller is told.
+  let t = setup({}, "client@example.com");
+  assertEquals((await handleServiceRequestEmails(post(requestBody, "admin"), t.deps)).status, 500);
+  assertEquals(t.mails.map((m) => m.to), [OURS]);
+  // Our copy refused: the client still gets the confirmation.
+  t = setup({ proposals: [saved] }, SAI);
+  assertEquals((await handleProposalResponseEmail(post({ token: TOKEN }), t.deps)).status, 500);
+  assertEquals(t.mails.map((m) => m.to), ["client@example.com"]);
+  // Proposal delivered, our copy refused: success, so nobody sends the client a second one.
+  t = setup({}, SAI);
+  assertEquals((await handleProposalEmail(post(proposalBody, "admin"), t.deps)).status, 200);
+  assertEquals(t.mails.map((m) => m.to), ["client@example.com"]);
+  // Client refused: an error, and no "Proposal Sent" copy to us.
+  t = setup({}, "client@example.com");
+  assertEquals((await handleProposalEmail(post(proposalBody, "admin"), t.deps)).status, 500);
+  assertEquals(t.mails.length, 0);
+});
+
+Deno.test("real wiring: only the service key and an admin pass, never the public key", async () => {
+  const env = { SUPABASE_URL: "http://db.test", SUPABASE_SERVICE_ROLE_KEY: "service-key", SUPABASE_ANON_KEY: "public-anon-key" };
+  const before = Object.keys(env).map((k) => [k, Deno.env.get(k)] as const), realFetch = globalThis.fetch;
+  const roles: unknown[] = [];
+  for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
+  globalThis.fetch = (async (input: Request | URL | string, init?: RequestInit) => {
+    const r = new Request(input, init), jwt = r.headers.get("authorization")?.replace("Bearer ", "");
+    if (r.url.includes("/auth/v1/user")) {
+      return ["admin", "pilot"].includes(jwt!) ? Response.json({ id: jwt }) : Response.json({ msg: "bad" }, { status: 401 });
+    }
+    const args = await r.json();
+    roles.push(args._role);
+    // A pilot really does hold the pilot role, so asking for the wrong role lets them in.
+    return Response.json(args._role === args._user_id);
+  }) as typeof fetch;
+  try {
+    const { authorize } = serviceDeps();
+    const got = [];
+    for (const token of ["service-key", "admin", "pilot", "public-anon-key", undefined]) {
+      const r = await authorize(post({}, token));
+      got.push(r.ok ? 200 : r.status);
+    }
+    assertEquals(got, [200, 200, 403, 401, 401]);
+    assertEquals(roles, ["admin", "admin"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of before) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
   }
 });
 

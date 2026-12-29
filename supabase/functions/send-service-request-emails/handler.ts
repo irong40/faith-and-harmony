@@ -1,4 +1,4 @@
-import { corsHeaders, esc, json, subjectLine } from "../_shared/mail.ts";
+import { corsHeaders, esc, json, sendAll, subjectLine } from "../_shared/mail.ts";
 import type { ServiceDeps } from "../_shared/service.ts";
 
 interface ServiceRequestEmailData {
@@ -37,8 +37,9 @@ export async function handleServiceRequestEmails(req: Request, deps: ServiceDeps
         .join('');
     };
 
-    // Send confirmation to client
-    await deps.sendMail({
+    await sendAll(deps.sendMail, [
+    // Confirmation to client
+    {
       from: "Faith and Harmony <info@faithandharmonyllc.com>",
       to: data.clientEmail,
       subject: subjectLine(`We Received Your Service Request - ${data.serviceName}`),
@@ -96,10 +97,9 @@ export async function handleServiceRequestEmails(req: Request, deps: ServiceDeps
         </body>
         </html>
       `,
-    });
-
-    // Send notification to admin
-    await deps.sendMail({
+    },
+    // Notification to admin
+    {
       from: "Faith and Harmony <info@faithandharmonyllc.com>",
       to: "info@faithandharmonyllc.com",
       subject: subjectLine(`🔔 New Service Request: ${data.serviceName} from ${data.clientName}`),
@@ -164,7 +164,8 @@ export async function handleServiceRequestEmails(req: Request, deps: ServiceDeps
         </body>
         </html>
       `,
-    });
+    },
+    ]);
 
     return json(200, { success: true });
   } catch (error: unknown) {

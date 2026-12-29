@@ -97,18 +97,19 @@ export async function handleNotificationEmail(req: Request, deps: ServiceDeps): 
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   if (req.method !== "POST") return json(405, { error: "POST only" });
   try {
-    const { notification_id } = await req.json().catch(() => ({}));
+    const notification_id = (await req.json().catch(() => null))?.notification_id;
     if (!isUuid(notification_id)) return json(400, { error: "notification_id required" });
 
     const { data: row, error } = await deps.db
       .from("notifications")
-      .select("id, user_email, type, title, body, link, created_at")
+      .select("id, user_email, type, title, body, link, created_at, send_email")
       .eq("id", notification_id)
       .maybeSingle();
     if (error) throw new Error(`notification lookup: ${error.message}`);
     if (!row || !isRecent(row.created_at, deps.now(), MAX_AGE_MS)) {
       return json(404, { error: "No recent notification with that id" });
     }
+    if (row.send_email === false) return json(200, { success: true, skipped: true });
 
     // Some sources write admin@; the real inbox is info@.
     const recipient = !row.user_email || row.user_email === "admin@faithandharmonyllc.com"

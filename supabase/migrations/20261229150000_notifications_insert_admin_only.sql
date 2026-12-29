@@ -10,7 +10,7 @@
 -- Undo (reopens the hole):
 --   create policy "Anyone can create notifications" on public.notifications
 --     for insert to public with check (true);
---   grant insert on public.notifications to anon;
+--   grant insert, update, delete, truncate on public.notifications to anon;
 
 drop policy if exists "Anyone can create notifications" on public.notifications;
 revoke insert, update, delete, truncate on public.notifications from anon;
