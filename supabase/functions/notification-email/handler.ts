@@ -3,7 +3,7 @@
 // The trigger has no key to send, so this endpoint is public. It is safe because
 // it trusts only notification_id: recipient and text come from the saved row, the
 // row must be under an hour old, and each row is mailed once. Inserting rows is
-// limited to the service role and admins (migration 20261229150000).
+// limited to the service role and admins (migration 20261229154123).
 
 import { corsHeaders, esc, isRecent, isUuid, json, subjectLine } from "../_shared/mail.ts";
 import type { ServiceDeps } from "../_shared/service.ts";
