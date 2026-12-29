@@ -79,7 +79,10 @@ export function resendSender(apiKey: string | undefined, fetcher: typeof fetch =
       body: JSON.stringify({ from: mail.from, to: [mail.to], subject: mail.subject, html: mail.html }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.id) throw new Error(`Resend refused the mail (${res.status} ${data?.name ?? ""})`);
+    if (!res.ok || !data?.id) {
+      const reason = [data?.name, data?.message].filter(Boolean).join(": ").slice(0, 300);
+      throw new Error(`Resend refused the mail (${res.status} ${reason})`);
+    }
     return data.id;
   };
 }

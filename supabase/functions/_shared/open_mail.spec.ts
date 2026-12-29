@@ -13,7 +13,7 @@ import { handleServiceRequestEmails } from "../send-service-request-emails/handl
 
 const NOW = new Date("2026-12-29T15:00:00Z");
 const RECENT = "2026-12-29T14:55:00.123456+00:00";
-const OLD = "2026-12-29T13:00:00+00:00";
+const OLD = "2026-12-29T13:55:00+00:00"; // 65 minutes: just past the one hour limit
 const ID = "11111111-1111-4111-8111-111111111111";
 const TOKEN = "customer-token-0123456789";
 const EVIL = "victim@example.com";
@@ -25,15 +25,15 @@ function fakeDb(tables: Record<string, Row[]>, writes: Row[] = []) {
   return {
     from(table: string) {
       const filters: [string, unknown][] = [];
-      let columns: string[] = [];
+      let columns = "";
       const hit = () => (tables[table] ?? []).find((r) => filters.every(([k, v]) => r[k] === v)) ?? null;
       // Like the real one: a column that was not selected is not returned.
-      const pick = (r: Row | null) => r && Object.fromEntries(columns.map((c) => [c, r[c]]));
+      const pick = (r: Row | null, list = columns): Row | null =>
+        r && Object.fromEntries(
+          [...list.matchAll(/(\w+)(?:!inner)?(?:\(([^)]*)\))?/g)].map(([, c, nested]) => [c, nested ? pick(r[c], nested) : r[c]]),
+        );
       const q = {
-        select: (list = "") => {
-          columns = list.replace(/!inner\([^)]*\)/g, "").split(",").map((c) => c.trim());
-          return q;
-        },
+        select: (list = "") => (columns = list, q),
         eq: (k: string, v: unknown) => (filters.push([k, v]), q),
         insert: (row: Row) => (writes.push({ table, ...row }), q),
         update: (row: Row) => (writes.push({ table, ...row }), q),
@@ -187,6 +187,17 @@ Deno.test("notification-email: a row marked send_email=false is not mailed, and 
   assertEquals((await handleNotificationEmail(post(null), t.deps)).status, 400);
   assertEquals(t.mails.length, 0);
 });
+Deno.test("notification-email: a link cannot break out of its attribute", async () => {
+  const t = setup({ notifications: [{ ...alertRow, link: `/x"${XSS}` }] });
+  await handleNotificationEmail(fromTrigger(), t.deps);
+  assertFalse(/\/x"|<img src=x/.test(t.mails[0].html));
+});
+Deno.test("send-tracked-email: a sent mail is marked sent and logged as outreach", async () => {
+  const t = setup();
+  await handleTrackedEmail(post(trackedBody, "admin"), t.deps);
+  assert(t.writes.some((w) => w.table === "email_tracking" && w.status === "sent"));
+  assert(t.writes.some((w) => w.table === "outreach_log"));
+});
 Deno.test("notification-email: a link that leaves our site is dropped", async () => {
   for (const link of ["//evil.example", ".evil.example", "/\\evil.example", "@evil.example", null]) {
     const t = setup({ notifications: [{ ...alertRow, link }] });
@@ -225,9 +236,10 @@ Deno.test("send-proposal-response-email: a wrong token, no response yet or an ol
 
 Deno.test("send-proposal-response-email: a decline carries the notes, an approval does not carry old ones", async () => {
   for (const [status, shown] of [["declined", true], ["revision_requested", true], ["approved", false]] as const) {
-    const t = setup({ proposals: [{ ...saved, status, customer_notes: "price too high" }] });
+    const t = setup({ proposals: [{ ...saved, status, customer_notes: `price too high ${XSS}` }] });
     await handleProposalResponseEmail(post({ token: TOKEN }), t.deps);
     assertEquals(t.mails[0].html.includes("price too high"), shown, status);
+    for (const m of t.mails) assertFalse(m.html.includes("<img src=x"), status);
   }
 });
 
@@ -291,10 +303,12 @@ Deno.test("resendSender: sends the idempotency key and throws when Resend refuse
   assertEquals(await resendSender("key", reply(200, { id: "abc" }))(mail), "abc");
   assertEquals(seen!.headers.get("Idempotency-Key"), "k/1");
   assertEquals((await seen!.json()).to, ["b"]);
-  for (const bad of [reply(422, { name: "validation_error" }), reply(200, {})]) {
-    let threw = false;
-    await resendSender("key", bad)(mail).catch(() => (threw = true));
-    assert(threw);
+  const empty = reply(200, {});
+  for (const bad of [reply(422, { name: "validation_error", message: "Invalid `to` field" }), empty]) {
+    let error = "";
+    await resendSender("key", bad)(mail).catch((e) => (error = e.message));
+    assertStringIncludes(error, "Resend refused the mail");
+    if (bad !== empty) assertStringIncludes(error, "validation_error: Invalid `to` field");
   }
 });
 Deno.test("text helpers", () => {
