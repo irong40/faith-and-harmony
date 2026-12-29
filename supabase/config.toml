@@ -24,6 +24,10 @@ verify_jwt = false
 [functions.message-api]
 verify_jwt = false
 
+# Must stay false: the database trigger calls it with an empty bearer key.
+[functions.notification-email]
+verify_jwt = false
+
 [functions.send-message-notification]
 verify_jwt = false
 
