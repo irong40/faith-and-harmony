@@ -211,10 +211,13 @@ export function makeSquare(cfg: SquareConfig) {
     return await publish(draft);
   }
 
-  async function settle(req: InvoiceRequest, invoice: Json, customerId: string, ours: boolean): Promise<SquareInvoiceResult> {
+  async function settle(req: InvoiceRequest, invoice: Json, customerId: string, ours: boolean, adopt: () => Promise<void>): Promise<SquareInvoiceResult> {
     const status = String(invoice.status ?? "");
     if (DEAD.has(status)) throw new SquareError(`Square invoice ${invoice.id} is ${status}; a person has to decide what to do`);
     const same = await compare(req, invoice, customerId);
+    // An invoice found only by number becomes ours (its id is saved on the row) only after it has passed the
+    // comparison; a refused one is never saved, so the next run refuses it again.
+    if (!ours && same === "ok") await adopt();
     if (status === "DRAFT") {
       if (same === "ok") return await publish(invoice);
       // Only the recipient differs. If our own record names this draft, the customer's email was corrected after it
@@ -252,9 +255,11 @@ export function makeSquare(cfg: SquareConfig) {
       }
       if (!invoice) {
         invoice = await findInvoiceByNumber(req.invoiceNumber);
-        if (invoice) await req.saveInvoiceId(invoice.id);
       }
-      if (invoice) return await settle(req, invoice, customerId, ours);
+      if (invoice) {
+        const found = invoice;
+        return await settle(req, invoice, customerId, ours, () => req.saveInvoiceId(found.id));
+      }
       return await createNew(req, customerId, "");
     },
   };

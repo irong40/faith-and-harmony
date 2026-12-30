@@ -319,3 +319,31 @@ Deno.test("R1-3: invoice numbers carry the whole job id, so two jobs with the sa
     assert(w.invoices[0].invoice_number.length <= 191);
   });
 });
+
+Deno.test("R2-12: two runs that find the same dead mail claim both try to take it: one wins, the mail goes once", async () => {
+  await scenario(async (w, call) => {
+    const rs = await Promise.all([call(), call(), call()]);
+    assertEquals(mailOk(w), 1);
+    assertEquals(rs.filter((r) => r.status === 200).length, 1);
+    assertEquals(w.invoices.length, 1);
+  }, (w) => {
+    w.payments.push(stuckRow({ id: "pay-d", square_invoice_id: null, job_id: JOB }));
+    w.yieldEachRequest = true;
+  });
+});
+
+Deno.test("R2-12: a dead mail claim (older than five minutes, never finished) on a complete invoice is retaken and the mail goes once; a fresh one is not", async () => {
+  const seed = (claimed: string) => (w: World) => {
+    w.customers.push({ id: "CUST-S", email_address: "customer@example.com" });
+    w.invoices.push({ id: "inv:s", version: 1, status: "UNPAID", location_id: "LOC", order_id: "o", primary_recipient: { customer_id: "CUST-S" }, payment_requests: [{ computed_amount_money: { amount: 46875, currency: "USD" } }], delivery_method: "SHARE_MANUALLY", invoice_number: "SAI-BAL-" + JOB.toUpperCase(), public_url: "https://sq.test/s", accepted_payment_methods: { card: true } });
+    w.payments.push(stuckRow({ id: "pay-e", square_invoice_id: "inv:s", square_invoice_url: "https://sq.test/s", job_id: JOB, invoice_mail_claimed_at: claimed, invoice_mailed_at: null, updated_at: "2026-12-30T10:00:00.000Z" }));
+  };
+  await scenario(async (w, call) => {
+    const [a, b] = await Promise.all([call(), call()]);
+    assertEquals([mailOk(w), [a.status, b.status].filter((s) => s === 200).length], [1, 1]);
+  }, (w) => { seed("2026-12-30T14:40:00.000Z")(w); w.yieldEachRequest = true; });
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code, mailOk(w)], [409, "in_progress", 0]);
+  }, seed("2026-12-30T14:58:00.000Z"));
+});

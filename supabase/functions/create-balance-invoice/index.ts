@@ -183,7 +183,7 @@ Deno.serve(async (req) => {
       if (result.code !== "already_exists" && result.code !== "in_progress") {
         await alertTeam(supabase, {
           title: result.code === "mismatch" ? "Balance invoice does not match the quote" : "Balance invoice needs attention",
-          body: `Job ${shortId}: the balance invoice was not completed (${result.code}). Payment record ${result.paymentId ?? "none"}. Run Create Balance Invoice again after two minutes; if it repeats, check the Square invoice list.`,
+          body: `Job ${shortId}: the balance invoice was not completed (${result.code}). Payment record ${result.paymentId ?? "none"}. Press Send Balance Invoice on the job's Billing tab again after two minutes; if it repeats, check the Square invoice list.`,
           link: "/admin/drone-jobs/" + job_id,
         });
       }
@@ -235,7 +235,7 @@ Deno.serve(async (req) => {
       await releaseMail(supabase, payment.id);
       await alertTeam(supabase, {
         title: "Balance invoice made, mail not sent",
-        body: `Job ${shortId}: the invoice exists and is saved (payment ${payment.id}) but the balance mail was not sent. Use Retry on the job's Payments panel to send it.`,
+        body: `Job ${shortId}: the invoice exists and is saved (payment ${payment.id}) but the balance mail was not sent. Press Send Balance Invoice on the job's Billing tab: it sends the mail and makes no second invoice.`,
         link: "/admin/drone-jobs/" + job_id,
       });
       return reply(502, { error: "Invoice created but the customer mail was not sent", code: "mail_failed", payment_id: payment.id, square_invoice_id: publishedInvoice.id });
@@ -245,7 +245,7 @@ Deno.serve(async (req) => {
       console.error("Balance mail sent but not recorded, payment " + payment.id);
       await alertTeam(supabase, {
         title: "Balance mail sent, not recorded",
-        body: `Job ${shortId}: the balance mail went out but could not be marked sent (payment ${payment.id}). Do not run Create Balance Invoice again for this job.`,
+        body: `Job ${shortId}: the balance mail went out but could not be marked sent (payment ${payment.id}). Do not press Send Balance Invoice again for this job.`,
         link: "/admin/drone-jobs/" + job_id,
       });
     }

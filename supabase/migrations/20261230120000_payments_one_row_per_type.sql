@@ -3,8 +3,9 @@
 --
 -- 1. Unique index payments_one_row_per_quote_and_type: create-deposit-invoice and create-balance-invoice make the
 --    payments row before they call Square and let this index decide which of two simultaneous runs makes it.
--- 2. Three marker columns: invoice_mail_claimed_at / invoice_mailed_at (the balance mail is sent once) and
---    receipt_sent_at (square-webhook sends the receipt once, even if Square resends the notice).
+-- 2. Five marker columns: invoice_mail_claimed_at / invoice_mailed_at (the balance mail is sent once),
+--    receipt_claimed_at / receipt_sent_at (square-webhook sends the receipt once, even if Square resends the notice)
+--    and delivery_claimed_at (it starts the delivery mail once).
 -- 3. on_drone_job_delivered: the shared text of branch fix/process-drip-20261229 (test-job and no-pilot-role
 --    guards, both inserts end ON CONFLICT DO NOTHING with no target so delivery never fails whether or not the
 --    index exists yet), nothing removed, plus: no row for a $0 deposit or a $0 balance (payments_amount_check
@@ -18,7 +19,7 @@
 -- Apply this BEFORE deploying any of the functions (see the go-live order in the build record).
 --
 -- UNDO, one transaction, runnable as is: supabase/rollbacks/20261230120000_payments_one_row_per_type.undo.sql
--- (drops the index and the three columns and puts the shared drip text back, together).
+-- (drops the index and the five columns and puts the shared drip text back, together).
 
 -- Refuse to run in the wrong order. Nothing above this block changes anything.
 DO $guard$
@@ -38,6 +39,8 @@ $guard$;
 alter table public.payments add column if not exists invoice_mail_claimed_at timestamptz;
 alter table public.payments add column if not exists invoice_mailed_at timestamptz;
 alter table public.payments add column if not exists receipt_sent_at timestamptz;
+alter table public.payments add column if not exists receipt_claimed_at timestamptz;
+alter table public.payments add column if not exists delivery_claimed_at timestamptz;
 
 create unique index if not exists payments_one_row_per_quote_and_type
   on public.payments (quote_id, payment_type);

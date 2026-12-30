@@ -249,7 +249,7 @@ export class World {
       const h = this.served.get(slug);
       if (slug === "send-balance-due-email" && !h) { this.balanceMails.push({ auth: r.headers.get("authorization"), body }); return Response.json({ success: true }); }
       if (!h) return Response.json({ error: "no such function in the test" }, { status: 404 });
-      return await h(new Request(r.url, { method: r.method, headers: r.headers, body: JSON.stringify(body) }));
+      return await h(new Request(r.url, { method: r.method, headers: r.headers, body: JSON.stringify(body), signal: r.signal }));
     }
     const table = /\/rest\/v1\/(\w+)/.exec(p)?.[1] ?? "";
     const rows = this.tables()[table];

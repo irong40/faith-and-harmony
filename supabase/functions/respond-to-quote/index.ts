@@ -44,8 +44,8 @@ async function ensureDeposit(supabase: any, quoteId: string, alert = true): Prom
     title: "Accepted quote has no confirmed deposit invoice",
     body: `Quote ${quoteId} was accepted by the customer but its deposit invoice is not confirmed (${detail}). ` +
       (maybe
-        ? "An invoice for it may already exist in Square (published but not recorded here), so check Square and Payments for this quote before doing anything else, then use Retry on the Payments panel of the job. "
-        : "Nothing was sent to Square. Use Retry on the Payments panel of the job. ") +
+        ? "An invoice for it may already exist in Square (published but not recorded here), so check Square and Payments for this quote before doing anything else, then press Retry deposit invoice on the job's Billing tab. "
+        : "Nothing was sent to Square. Press Retry deposit invoice on the job's Billing tab. ") +
       "The customer was told only that the quote is accepted and we will follow up.",
     link: "/admin/drone-jobs",
   });

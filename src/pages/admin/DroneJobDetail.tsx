@@ -27,6 +27,7 @@ import { format } from "date-fns";
 import PageShell from "@/components/admin/PageShell";
 import { LoadingState, EmptyState } from "@/components/admin/PageState";
 import PaymentsPanel from "./components/PaymentsPanel";
+import { noPaidDepositWarning } from "@/lib/balanceWarning";
 import { Input } from "@/components/ui/input";
 import ClientAutocomplete from "@/components/admin/ClientAutocomplete";
 import QASummaryCard from "@/components/drone/QASummaryCard";
@@ -341,6 +342,20 @@ export default function DroneJobDetail() {
   const sendBalanceInvoice = async () => {
     if (!job) return;
     setSendingBalanceInvoice(true);
+
+    // The balance is the quote total minus the deposit even if the deposit was never invoiced or paid: ask first.
+    if (job.quote_id) {
+      const { data: depositRows, error: depositError } = await supabase
+        .from("payments")
+        .select("payment_type, status")
+        .eq("quote_id", job.quote_id)
+        .eq("payment_type", "deposit");
+      const warning = depositError ? noPaidDepositWarning([]) : noPaidDepositWarning(depositRows);
+      if (warning && !window.confirm(warning)) {
+        setSendingBalanceInvoice(false);
+        return;
+      }
+    }
 
     const { data, error } = await supabase.functions.invoke("create-balance-invoice", {
       body: { job_id: job.id },

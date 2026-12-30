@@ -380,3 +380,25 @@ Deno.test("R1-8: an early database error (cannot read the payment row) is a clea
   }, (w) => w.fault({ times: 99, match: (r) => r.method === "GET" && r.path.endsWith("/payments") }));
 });
 void aliveQuote;
+
+Deno.test("R2-8: an invoice found by number for another customer is refused on EVERY try, never saved as ours and never published", async () => {
+  await scenario(async (w, call, clock) => {
+    for (let i = 0; i < 3; i++) {
+      const r = await call();
+      assertEquals([r.status, r.body.code], [409, "mismatch"], `try ${i + 1}`);
+      assertEquals(w.payments[0].square_invoice_id, null, "the foreign invoice is never saved on our row");
+      clock.advance(3 * 60_000);
+    }
+    assertEquals([publishCalls(w).length, published(w).length, w.invoices.length], [0, 0, 1]);
+  }, (w) => { rowNoInvoice(w); seedDraft(w, { primary_recipient: { customer_id: "CUST-OTHER" } }); });
+});
+
+Deno.test("R2-10: the mismatch alert does not claim the invoice was left unpublished, and names the Billing tab", async () => {
+  await scenario(async (w, call) => {
+    await call();
+    const a = w.notifications.filter((n) => n.type === "system");
+    assertEquals(a.length, 1);
+    assertFalse(/was not published/i.test(a[0].body), a[0].body);
+    assert(a[0].body.includes("Billing tab"));
+  }, (w) => { rowNoInvoice(w); seedDraft(w, { status: "UNPAID", public_url: "https://sq.test/x", payment_requests: [{ computed_amount_money: { amount: 1, currency: "USD" } }] }); });
+});

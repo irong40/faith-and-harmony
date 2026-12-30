@@ -135,7 +135,7 @@ Deno.serve(async (req) => {
       // A Square invoice exists for this quote but not for what the quote now says. Nothing was published.
       await alertTeam(supabase, {
         title: "Deposit invoice does not match the quote",
-        body: `Quote ${shortId}: the Square invoice for the deposit does not match the quote (amount or customer). It was not published. Check the quote and the invoice in Square, then run the deposit invoice again.`,
+        body: `Quote ${shortId}: the Square invoice for the deposit does not match the quote (amount or customer). Nothing new was made and nothing further was published by this run. Check the quote and the invoice in Square, fix or cancel the invoice there, then press Retry deposit invoice on the job's Billing tab.`,
         link: "/admin/pipeline",
       });
     }

@@ -1,5 +1,5 @@
 -- UNDO for supabase/migrations/20261230120000_payments_one_row_per_type.sql. Run as one transaction.
--- Drops the unique index and the three marker columns and puts back the shared process-drip text of
+-- Drops the unique index and the five marker columns and puts back the shared process-drip text of
 -- on_drone_job_delivered (the text in force after migration 20261230110000, which must stay in place), all or nothing.
 -- The only difference from the function this migration installed: the zero-amount skips are gone, so a $0 deposit or
 -- a 100% deposit makes an empty row again and the delivery of such a job fails. Do not undo while such a quote is open.
@@ -8,6 +8,8 @@ drop index if exists public.payments_one_row_per_quote_and_type;
 alter table public.payments drop column if exists invoice_mail_claimed_at;
 alter table public.payments drop column if exists invoice_mailed_at;
 alter table public.payments drop column if exists receipt_sent_at;
+alter table public.payments drop column if exists receipt_claimed_at;
+alter table public.payments drop column if exists delivery_claimed_at;
 
 CREATE OR REPLACE FUNCTION public.on_drone_job_delivered()
  RETURNS trigger

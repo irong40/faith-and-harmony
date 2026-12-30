@@ -10,6 +10,7 @@
 //     delivery trigger made with the same amount), nobody touched it in the last LEASE_MS, and the takeover itself
 //     is a compare-and-swap on updated_at, so two takers cannot both win.
 // deno-lint-ignore-file no-explicit-any
+import { CLAIM_LEASE_MS, claimMarker, finishMarker, releaseMarker } from "./claim.ts";
 import { makeSquare, SquareError, SquareMismatch, type SquareConfig } from "./square_invoice.ts";
 
 export const LEASE_MS = 120_000;
@@ -28,7 +29,7 @@ export interface PaymentRow {
 }
 const COLS = "id, status, amount, square_invoice_id, square_invoice_url, job_id, updated_at, invoice_mail_claimed_at, invoice_mailed_at";
 /** A mail send that was claimed and not finished within this long is taken to have died. */
-export const MAIL_LEASE_MS = 5 * 60_000;
+export const MAIL_LEASE_MS = CLAIM_LEASE_MS;
 
 export type Claim =
   | { kind: "claimed" | "resume"; row: PaymentRow }
@@ -128,22 +129,14 @@ async function saveOnRow(db: any, id: string, patch: Record<string, unknown>, at
  * Returns "claimed", "sent_already", or "busy".
  */
 export async function claimMail(db: any, row: { id: string }, now = Date.now()): Promise<"claimed" | "sent_already" | "busy"> {
-  const { data: cur, error } = await db.from("payments").select("id, invoice_mailed_at, invoice_mail_claimed_at").eq("id", row.id).maybeSingle();
-  if (error || !cur) throw new Error("could not read the mail state");
-  if (cur.invoice_mailed_at) return "sent_already";
-  const held = cur.invoice_mail_claimed_at ? now - Date.parse(cur.invoice_mail_claimed_at) : Infinity;
-  if (held < MAIL_LEASE_MS) return "busy";
-  let q = db.from("payments").update({ invoice_mail_claimed_at: new Date(now).toISOString() }).eq("id", row.id).is("invoice_mailed_at", null);
-  q = cur.invoice_mail_claimed_at ? q.eq("invoice_mail_claimed_at", cur.invoice_mail_claimed_at) : q.is("invoice_mail_claimed_at", null);
-  const { data, error: e2 } = await q.select("id");
-  if (e2) throw new Error("could not claim the mail");
-  return Array.isArray(data) && data.length === 1 ? "claimed" : "busy";
+  const r = await claimMarker(db, row.id, { claimCol: "invoice_mail_claimed_at", doneCol: "invoice_mailed_at" }, now, MAIL_LEASE_MS);
+  return r === "done" ? "sent_already" : r;
 }
 export async function finishMail(db: any, id: string): Promise<boolean> {
-  return await saveOnRow(db, id, { invoice_mailed_at: new Date(Date.now()).toISOString() });
+  return await finishMarker(db, id, "invoice_mailed_at");
 }
 export async function releaseMail(db: any, id: string): Promise<void> {
-  await saveOnRow(db, id, { invoice_mail_claimed_at: null }, 1);
+  await releaseMarker(db, id, "invoice_mail_claimed_at");
 }
 
 export async function runInvoiceFlow(f: FlowInput): Promise<FlowResult> {

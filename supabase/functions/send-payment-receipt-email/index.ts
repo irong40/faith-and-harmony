@@ -1,5 +1,4 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { Resend } from "npm:resend@2.0.0";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -68,7 +67,6 @@ Deno.serve(async (req) => {
     }
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-    const resend = new Resend(RESEND_API_KEY);
 
     // Look up the payment
     const { data: payment, error: paymentError } = await supabase
@@ -258,14 +256,36 @@ Deno.serve(async (req) => {
 </html>
     `.trim();
 
-    const emailResponse = await resend.emails.send({
-      from: `Sentinel Aerial Inspections <${BRAND.email}>`,
-      to: [payment.customer_email],
-      subject: emailSubject,
-      html: emailHtml,
+    // Sent straight to Resend (not through its library, which returns a refusal instead of throwing and was ignored
+    // here). A refusal is an error answer, so the caller never records a refused receipt as sent. The idempotency key
+    // makes Resend drop a second send of the same receipt.
+    const sendRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": `receipt-${payment_id}`,
+      },
+      body: JSON.stringify({
+        from: `Sentinel Aerial Inspections <${BRAND.email}>`,
+        to: [payment.customer_email],
+        subject: emailSubject,
+        html: emailHtml,
+      }),
     });
+    let sendBody: { id?: string } | null = null;
+    try {
+      sendBody = await sendRes.json();
+    } catch (_e) { /* no body */ }
+    if (!sendRes.ok || !sendBody?.id) {
+      console.error(`Receipt email refused by Resend, status ${sendRes.status}`);
+      return new Response(
+        JSON.stringify({ error: "Resend refused the receipt", code: "resend_refused" }),
+        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
-    console.log("Payment receipt email sent:", emailResponse);
+    console.log("Payment receipt email sent:", sendBody.id);
 
     return new Response(
       JSON.stringify({
