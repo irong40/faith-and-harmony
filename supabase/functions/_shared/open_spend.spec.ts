@@ -14,7 +14,7 @@ import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } 
 import { makeAuthorizer } from "./caller_auth.ts";
 import { inboxKey, isMailableAddress } from "./mail.ts";
 import type { Mail } from "./mail.ts";
-import { networkKey, requestAddress } from "./rate_limit.ts";
+import { networkKey, releaseRateLimit, requestAddress } from "./rate_limit.ts";
 import type { ServiceDeps } from "./service.ts";
 import { handleGenerateLeads, LIMITS as LEAD_LIMITS } from "../generate-leads/handler.ts";
 import { handleGenerateProposal } from "../generate-proposal/handler.ts";
@@ -53,9 +53,11 @@ const REFUSED = [[undefined, 401], [ANON, 401], [" ", 401], ["pilot", 403]] as c
 type Row = Record<string, any>;
 function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
   const storage = { uploads: [] as Row[], signed: [] as string[] };
+  const selects: string[] = [];
   return {
     writes,
     storage,
+    selects,
     db: {
       from(table: string) {
         const filters: [string, unknown][] = [];
@@ -63,7 +65,7 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
         const match = (r: Row, k: string, v: any) => (v && typeof v === "object" && "in" in v ? v.in.includes(r[k]) : r[k] === v);
         const hits = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => match(r, k, v))).slice(0, lim);
         const q: any = {
-          select: () => q,
+          select: (c?: string) => (selects.push(`${table}:${c ?? ""}`), q),
           eq: (k: string, v: unknown) => (filters.push([k, v]), q),
           order: () => q,
           in: (k: string, vs: unknown[]) => (filters.push([k, { in: vs }]), q),
@@ -102,7 +104,7 @@ function mailDeps(tables: Record<string, Row[]> = {}, failMail = false) {
     sendMail: (m) => (failMail ? Promise.reject(new Error("refused")) : (mails.push(m), Promise.resolve("mail-id"))),
     now: () => NOW,
   };
-  return { deps, mails, writes: f.writes };
+  return { deps, mails, writes: f.writes, selects: f.selects };
 }
 
 // ---------------------------------------------------------------- generate-leads
@@ -404,13 +406,14 @@ Deno.test("governance-upload: a path cannot leave the governance folder, and onl
 });
 // ---------------------------------------------------------------- message-api
 /** A database whose rate-limit counter is shared, like the real one, and a recorder for everything else. */
-function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boolean; limiterOdd?: boolean; limiterThrows?: boolean; counters?: Map<string, number> } = {}) {
+function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boolean; limiterOdd?: boolean; limiterThrows?: boolean; brokenBucket?: string; counters?: Map<string, number> } = {}) {
   const counters = opts.counters ?? new Map<string, number>();
   const f = fakeDb(tables);
   const db: any = {
     ...f.db,
     rpc: (name: string, a: Row) => {
       if (opts.limiterThrows) return Promise.reject(new Error("network down"));
+      if (opts.brokenBucket && String(a.p_bucket).includes(opts.brokenBucket)) return Promise.resolve({ data: null, error: { message: "boom" } });
       if (name === "release_rate_limit") {
         const k = `${a.p_bucket}|${a.p_key}`;
         counters.set(k, Math.max((counters.get(k) ?? 0) - 1, 0));
@@ -585,6 +588,22 @@ Deno.test("message-api submit-message: a refused call at the address does not us
   const thrown = msgDb({}, { limiterThrows: true }); // a counter call that throws is not a yes either
   assertEquals((await handleMessageApi(submit(goodMsg), msgDeps(thrown))).status, 503);
   assertEquals(thrown.writes.length, 0);
+  // Each counter on its own: one that cannot be read refuses, whichever it is.
+  for (const bucket of [":address", ":overall", ":sender"]) {
+    const one = msgDb({}, { brokenBucket: bucket });
+    assertEquals((await handleMessageApi(submit(goodMsg), msgDeps(one))).status, 503, bucket);
+    assertEquals(one.writes.length, 0, bucket);
+  }
+});
+Deno.test("message-api: the caps are the stated ones, and the held-alert points the team at the messages", async () => {
+  assertEquals([MSG.perSender, MSG.perAddress, MSG.overall, MSG.windowSeconds], [5, 10, 60, 3600]);
+  const m = msgDb();
+  for (let i = 0; i < MSG.perSender + 1; i++) await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m));
+  assertEquals(heldAlerts(m).map((w) => w.link), ["/admin/messages"]);
+  // Giving a count back: a counter that cannot be changed is reported, not assumed done.
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: { message: "x" } }) }, "b", "k", 60), false);
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.reject(new Error("down")) }, "b", "k", 60), false);
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: null }) }, "b", "k", 60), true);
 });
 Deno.test("message-api submit-message: a follow-up must come from the customer the conversation belongs to", async () => {
   const conv = [{ id: ID, customer_email: "Cust@example.com" }];
@@ -628,6 +647,7 @@ export const BAD_ADDRESSES = [
   "", "no at sign", "a@b", "a@@b.com", "a@b@c.com", "@example.com", "a@.com", "a@com.", "a@exa mple.com", " a@example.com", "a@example.com ", "a b@example.com",
   "a@example.com\r\nBcc: x@evil.test", "a@example.com\nBcc: x@evil.test", "a\r@example.com", "a@example.com\u2028", "a\u0085@example.com", "a\u2029@example.com", "a\0@example.com", "a\t@example.com",
   "<a@example.com>", "a@example.com,b@example.org", "a@example.com;b@example.org", "x <a@example.com>", '"a"@example.com', "a(b)@example.com", "a:b@example.com", "a\\b@example.com", "a[b]@example.com",
+  "user@localhost", "a,b@example.com", "a;b@example.com", "a<b@example.com", "a>b@example.com", 'a"b@example.com', "a@b@c.com", "a@@example.com",
   "a@[127.0.0.1]", "..a@example.com", "a..b@example.com", "a.@example.com", "a@-example.com", "a@example-.com", "a@exa_mple.com", `${"a".repeat(65)}@example.com`, `a@${"b".repeat(64)}.com`, `${"a".repeat(250)}@example.com`,
 ];
 Deno.test("one shared address check: apostrophes and every other mailbox character pass, anything that could end a header or add a recipient does not", () => {
@@ -700,6 +720,7 @@ Deno.test("the legal name is written 'Faith and Harmony LLC' in every mail and p
   assertStringIncludes(p.calls[0].body.messages[0].content, "for Faith and Harmony LLC,");
   // The status mail loads the customer join that main had lost (live behaviour kept).
   assertEquals(s.mails[0].to, "client@example.com");
+  assert(s.selects.some((q) => q.startsWith("projects:") && q.includes("customer:customers(name, email, company_name)")), s.selects.join(" | "));
 });
 
 // ---------------------------------------------------------------- real wiring: the deployed index.ts files
