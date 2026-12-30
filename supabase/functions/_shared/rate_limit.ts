@@ -44,7 +44,7 @@ export interface Taken {
 
 /**
  * Like takeRateLimit, but also says which window the call was counted in, so a count given back
- * goes to that window and no other. Needs migration 20261229230000 (take_rate_limit_w).
+ * goes to that window and no other. Needs migration 20261230100000 (take_rate_limit_w).
  */
 export async function takeRateLimitW(
   db: any,
