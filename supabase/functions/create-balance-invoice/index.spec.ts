@@ -1,152 +1,241 @@
-// create-balance-invoice: what happens when saving the Square link fails (qcheck B1), with every outside
-// service faked. The Square host here is a stub: nothing real is called, and any other host throws.
+// create-balance-invoice end to end on a fake database and a fake Square that follows Square's documented rules
+// (see _shared/test_world.ts). It covers the retry rework (qcheck r1, B1a to B1f and B2) and the Square request (D1).
 // Run: DENO_NO_PACKAGE_JSON=1 deno test --no-lock --node-modules-dir=none --allow-env <this file>
 // deno-lint-ignore-file no-explicit-any
 import { releaseServe, served } from "../_shared/serve_capture.ts"; // first
 import "./test_env.ts"; // second: index.ts reads the environment when it loads
 import "./index.ts";
 import { assert, assertEquals, assertFalse } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { pinClock, SQUARE_HOST, World } from "../_shared/test_world.ts";
 
 releaseServe();
 
-const ADMIN = "11111111-1111-4111-8111-111111111111";
 const JOB = "44444444-4444-4444-8444-444444444444";
+const JOB_B = "55555555-4444-4444-8444-444444444444";
 const QUOTE = "33333333-3333-4333-8333-333333333333";
-const SERVICE = "service-role-key";
 
-interface World {
-  existing?: Record<string, unknown> | null; // the payments row already there
-  updateFailures: number; // how many saves of the Square link fail
-  squareCreateOk: boolean;
-  squarePublishOk?: boolean;
-}
-async function run(world: World, body: unknown = { job_id: JOB }) {
-  const calls = { inserts: [] as any[], updates: [] as any[], deletes: 0, createBodies: [] as any[], publishBodies: [] as any[], mails: [] as any[], hosts: [] as string[] };
-  let failures = world.updateFailures;
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: Request | URL | string, init?: RequestInit) => {
-    const r = new Request(input, init), u = new URL(r.url);
-    calls.hosts.push(u.hostname);
-    const path = u.pathname;
-    if (u.hostname === "connect.squareupsandbox.com") {
-      if (path.endsWith("/v2/invoices")) {
-        calls.createBodies.push(await r.json());
-        return world.squareCreateOk ? Response.json({ invoice: { id: "inv-1", version: 0 } }) : Response.json({ errors: [{ code: "BAD" }] }, { status: 400 });
-      }
-      if (path.endsWith("/publish")) {
-        calls.publishBodies.push(await r.json());
-        if (world.squarePublishOk === false) return Response.json({ errors: [{ code: "BAD" }] }, { status: 400 });
-        return Response.json({ invoice: { id: "inv-1", public_url: "https://squareupsandbox.com/pay-invoice/abc" } });
-      }
-    }
-    if (u.hostname !== "db.test") throw new Error(`an outside API was called: ${u.hostname}`);
-    if (path.includes("/auth/v1/user")) return Response.json({ id: ADMIN });
-    if (path.endsWith("/functions/v1/send-balance-due-email")) {
-      calls.mails.push({ auth: r.headers.get("authorization"), body: await r.json() });
-      return Response.json({ success: true });
-    }
-    if (path.endsWith("/rest/v1/user_roles")) return Response.json({ role: "admin" });
-    if (path.endsWith("/rest/v1/drone_jobs")) return Response.json({ id: JOB, quote_id: QUOTE, preview_urls: [], status: "complete" });
-    if (path.endsWith("/rest/v1/quotes")) return Response.json({ id: QUOTE, total: 1000, deposit_amount: 250, quote_requests: { name: "Pat Smith", email: "customer@example.com", job_type: "Roof" } });
-    if (path.endsWith("/rest/v1/payments")) {
-      if (r.method === "GET") return world.existing ? Response.json(Object.fromEntries((u.searchParams.get("select") ?? "").split(",").map((c) => c.trim()).filter((c) => c in world.existing!).map((c) => [c, world.existing![c]]))) : Response.json({ code: "PGRST116", details: "The result contains 0 rows", message: "JSON object requested, multiple (or no) rows returned" }, { status: 406 });
-      if (r.method === "POST") return (calls.inserts.push(await r.json()), Response.json({ id: "new-pay" }, { status: 201 }));
-      if (r.method === "PATCH") {
-        calls.updates.push(await r.json());
-        if (failures > 0) return (failures--, Response.json({ message: "db down" }, { status: 500 }));
-        return new Response(null, { status: 204 });
-      }
-      if (r.method === "DELETE") return (calls.deletes++, new Response(null, { status: 204 }));
-    }
-    return Response.json({ message: "stub" }, { status: 400 });
-  }) as typeof fetch;
-  const realErr = console.error, realLog = console.log;
+async function scenario(fn: (w: World, call: (jobId?: string, token?: string) => Promise<{ status: number; body: any }>, clock: ReturnType<typeof pinClock>) => Promise<void>, setup: (w: World) => void = () => {}) {
+  const w = new World();
+  w.served = served;
+  w.addQuote({ id: QUOTE }); // total 625, deposit 156.25, balance 468.75
+  w.jobs.push({ id: JOB, quote_id: QUOTE, status: "complete", preview_urls: [] }, { id: JOB_B, quote_id: QUOTE, status: "complete", preview_urls: [] });
+  setup(w);
+  const restore = w.install();
+  const clock = pinClock();
+  const saved = [console.error, console.log];
   console.error = () => {};
   console.log = () => {};
-  try {
+  const call = async (jobId = JOB, token = "admin-jwt") => {
     const res = await served.get("create-balance-invoice")!(
-      new Request("http://x.test/fn", { method: "POST", body: JSON.stringify(body), headers: { Authorization: "Bearer admin-jwt", apikey: "public-anon-key" } }),
+      new Request("http://x.test/fn", { method: "POST", body: JSON.stringify({ job_id: jobId }), headers: { Authorization: `Bearer ${token}`, apikey: "public-anon-key" } }),
     );
-    return { res, calls, text: await res.text() };
+    return { status: res.status, body: await res.json() };
+  };
+  try {
+    await fn(w, call, clock);
+    for (const h of w.hosts) assert(["db.test", SQUARE_HOST].includes(h), h);
   } finally {
-    globalThis.fetch = realFetch;
-    console.error = realErr;
-    console.log = realLog;
+    [console.error, console.log] = saved;
+    clock.restore();
+    restore();
   }
 }
-const base = (over: Partial<World> = {}): World => ({ existing: null, updateFailures: 0, squareCreateOk: true, ...over });
+const published = (w: World) => w.invoices.filter((i) => i.status !== "DRAFT");
+/** What send-balance-due-email reads: the balance row of this job with its saved link. */
+const rowForMail = (w: World, job: string) => w.payments.find((p) => p.job_id === job && p.payment_type === "balance" && p.square_invoice_url);
+const stuckRow = (over: Record<string, unknown> = {}) => ({ id: "pay-x", quote_id: QUOTE, payment_type: "balance", status: "pending", amount: 468.75, customer_email: "customer@example.com", square_invoice_id: null, square_invoice_url: null, job_id: JOB, delivery_date: null, updated_at: "2026-12-30T10:00:00.000Z", ...over });
 
-Deno.test("create-balance-invoice: the normal run makes the row, the invoice, saves the link and triggers the mail with the service key", async () => {
-  const { res, calls, text } = await run(base());
-  assertEquals(res.status, 200, text);
-  assertEquals(calls.inserts.length, 1);
-  assertEquals([calls.createBodies.length, calls.publishBodies.length, calls.updates.length, calls.deletes], [1, 1, 1, 0]);
-  assertEquals(calls.updates[0], { square_invoice_id: "inv-1", square_invoice_url: "https://squareupsandbox.com/pay-invoice/abc" });
-  assertEquals(calls.mails.length, 1);
-  assertEquals(calls.mails[0].auth, `Bearer ${SERVICE}`);
-  assertEquals(calls.mails[0].body.payment_id, "new-pay");
+Deno.test("gate: no token, a pilot and the public key are refused", async () => {
+  await scenario(async (w, call) => {
+    assert([401, 403].includes((await call(JOB, "pilot-jwt")).status));
+    assert([401, 403].includes((await call(JOB, "public-anon-key")).status));
+    assertEquals([w.squareCalls.length, w.payments.length], [0, 0]);
+  });
 });
 
-Deno.test("create-balance-invoice: a failed save of the link is tried again, and one that works lets the mail go", async () => {
-  const { res, calls } = await run(base({ updateFailures: 2 }));
-  assertEquals(res.status, 200);
-  assertEquals(calls.updates.length, 3);
-  assertEquals(calls.mails.length, 1);
+Deno.test("D1: the balance request is one Square accepts, for the quote's balance in cents; our mail carries the link and Square sends nothing", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    const inv = w.invoices[0];
+    assert(inv.order_id && inv.primary_recipient.customer_id);
+    assertEquals(inv.payment_requests[0].computed_amount_money.amount, 46875);
+    assertEquals(w.payments[0].amount, 468.75);
+    assertEquals(inv.delivery_method, "SHARE_MANUALLY");
+    assertEquals(w.invoiceEmailsSent, 0);
+    assertEquals(w.balanceMails.length, 1);
+    assertEquals(w.balanceMails[0].auth, "Bearer service-role-key");
+    assertEquals(w.balanceMails[0].body.payment_id, w.payments[0].id);
+    assertEquals(rowForMail(w, JOB)?.square_invoice_url, inv.public_url);
+    const t = JSON.stringify([inv.title, inv.description, w.orders[0].line_items]);
+    assert(t.includes("Faith and Harmony LLC"));
+    assertFalse(/[\u2013\u2014]/.test(t));
+  });
 });
 
-Deno.test("create-balance-invoice: if the link cannot be saved the answer is an error, the row stays, and no mail goes out", async () => {
-  const { res, calls, text } = await run(base({ updateFailures: 99 }));
-  assertEquals(res.status, 500);
-  assertEquals(calls.updates.length, 3);
-  assertEquals(calls.deletes, 0);
-  assertEquals(calls.mails.length, 0);
-  const body = JSON.parse(text);
-  assertEquals([body.payment_id, body.square_invoice_id], ["new-pay", "inv-1"]);
-  assertFalse("success" in body);
+Deno.test("a quote with no deposit: the balance is the whole total", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 200);
+    assertEquals(w.invoices[0].payment_requests[0].computed_amount_money.amount, 62500);
+  }, (w) => { w.quotes[0].deposit_amount = null; });
 });
 
-Deno.test("create-balance-invoice: running it again finishes a row that never got its link (same row, same Square keys and due date)", async () => {
-  const first = await run(base({ updateFailures: 99 }));
-  const stuck = { id: "new-pay", square_invoice_id: null, square_invoice_url: null, status: "pending", due_date: "2027-01-20" };
-  const { res, calls } = await run(base({ existing: stuck }));
-  assertEquals(res.status, 200);
-  assertEquals(calls.inserts.length, 0, "no second payments row");
-  assertEquals(calls.createBodies[0].idempotency_key, first.calls.createBodies[0].idempotency_key);
-  assertEquals(calls.publishBodies[0].idempotency_key, first.calls.publishBodies[0].idempotency_key);
-  assertEquals(calls.createBodies[0].invoice.payment_requests[0].due_date, "2027-01-20");
-  assertEquals(calls.updates.length, 1);
-  assertEquals(calls.mails[0].body.payment_id, "new-pay");
+Deno.test("nothing due: total equal to the deposit is refused before any row or Square call", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 400);
+    assertEquals([w.squareCalls.length, w.payments.length], [0, 0]);
+  }, (w) => { w.quotes[0].deposit_amount = 625; });
 });
 
-Deno.test("create-balance-invoice: a row that already has its link, or is not pending, still answers 409 and calls nothing", async () => {
-  for (const existing of [
-    { id: "p", square_invoice_id: "inv-1", square_invoice_url: "https://squareupsandbox.com/pay-invoice/abc", status: "pending", due_date: "2027-01-20" },
-    { id: "p", square_invoice_id: null, square_invoice_url: null, status: "paid", due_date: "2027-01-20" },
-    { id: "p", square_invoice_id: null, square_invoice_url: null, status: "failed", due_date: "2027-01-20" },
-  ]) {
-    const { res, calls } = await run(base({ existing }));
-    assertEquals(res.status, 409, JSON.stringify(existing));
-    assertEquals([calls.inserts.length, calls.createBodies.length, calls.mails.length], [0, 0, 0]);
+const steps: Array<[string, (w: World) => void]> = [
+  ["customer search", (w) => w.fault({ times: 1, match: (r) => r.path === "/v2/customers/search" })],
+  ["order create", (w) => w.fault({ times: 1, match: (r) => r.path === "/v2/orders" })],
+  ["invoice create", (w) => w.fault({ times: 1, match: (r) => r.path === "/v2/invoices" && r.method === "POST" })],
+  ["save of the draft invoice id", (w) => w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_id" in r.body && !("square_invoice_url" in r.body) })],
+  ["publish", (w) => w.fault({ times: 1, match: (r) => r.path.endsWith("/publish") })],
+  ["save of the link (B1)", (w) => w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_url" in r.body })],
+  ["connection dropping on publish", (w) => w.fault({ times: 1, throws: true, match: (r) => r.path.endsWith("/publish") })],
+];
+for (const [name, inject] of steps) {
+  for (const remember of [true, false]) {
+    Deno.test(`B1/B1d: retry after a failed ${name} (Square ${remember ? "remembers" : "has forgotten"} its keys): one invoice, one mail, the row is never deleted`, async () => {
+      await scenario(async (w, call, clock) => {
+        const first = await call();
+        assert(first.status >= 400, `${name}: ${first.status}`);
+        assertEquals(w.payments.length, 1, "the row is kept");
+        assertEquals(w.balanceMails.length, 0, "no mail before the link is saved");
+        assertEquals((await call()).body.code, "in_progress");
+        w.faults.length = 0;
+        clock.advance(3 * 60_000);
+        const retry = await call();
+        assertEquals(retry.status, 200, JSON.stringify(retry.body));
+        assertEquals([w.payments.length, w.invoices.length, published(w).length, w.balanceMails.length], [1, 1, 1, 1]);
+        assertEquals(rowForMail(w, JOB)?.square_invoice_id, w.invoices[0].id);
+        assertEquals(w.invoices[0].payment_requests[0].computed_amount_money.amount, 46875);
+      }, (w) => { w.rememberKeys = remember; inject(w); });
+    });
   }
+}
+
+Deno.test("B1a: job A's link save failed; running job B on the same quote is refused and makes no second invoice", async () => {
+  await scenario(async (w, call, clock) => {
+    assertEquals((await call(JOB)).status, 500);
+    w.faults.length = 0;
+    clock.advance(3 * 60_000);
+    const b = await call(JOB_B);
+    assertEquals([b.status, b.body.code], [409, "conflict"]);
+    assertEquals([w.invoices.length, w.payments.length, w.balanceMails.length], [1, 1, 0]);
+    // job A can still finish its own
+    assertEquals((await call(JOB)).status, 200);
+    assertEquals([w.invoices.length, published(w).length, w.balanceMails.length], [1, 1, 1]);
+  }, (w) => w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_url" in r.body }));
 });
 
-Deno.test("create-balance-invoice: when Square refuses, a new row is removed but a row that was already there is kept", async () => {
-  const fresh = await run(base({ squareCreateOk: false }));
-  assertEquals([fresh.res.status, fresh.calls.deletes], [502, 1]);
-  const stuck = { id: "new-pay", square_invoice_id: null, square_invoice_url: null, status: "pending", due_date: "2027-01-20" };
-  const resumed = await run(base({ existing: stuck, squareCreateOk: false }));
-  assertEquals([resumed.res.status, resumed.calls.deletes], [502, 0]);
-  assertEquals(resumed.calls.mails.length, 0);
+Deno.test("B1b/B2: two runs for the same job at the same moment: one invoice, one row, one mail, and a failing run deletes nothing", async () => {
+  await scenario(async (w, call) => {
+    const [a, b] = await Promise.all([call(), call()]);
+    assertEquals([a.status, b.status].sort(), [200, 409]);
+    assertEquals([w.payments.length, w.invoices.length, w.balanceMails.length], [1, 1, 1]);
+  }, (w) => { w.yieldEachRequest = true; });
+  await scenario(async (w, call) => {
+    const rs = await Promise.all([call(), call(), call()]);
+    assertEquals(rs.filter((r) => r.status === 200).length, 0);
+    assertEquals(w.payments.length, 1, "the row the second run found is still there after the first run failed");
+    assertEquals(w.balanceMails.length, 0);
+  }, (w) => { w.yieldEachRequest = true; w.fault({ times: 99, match: (r) => r.path === "/v2/orders" }); });
 });
 
-Deno.test("create-balance-invoice: when Square refuses the publish, a new row is removed but a row that was already there is kept", async () => {
-  const fresh = await run(base({ squarePublishOk: false }));
-  assertEquals([fresh.res.status, fresh.calls.deletes], [502, 1]);
-  const stuck = { id: "new-pay", square_invoice_id: null, square_invoice_url: null, status: "pending", due_date: "2027-01-20" };
-  const resumed = await run(base({ existing: stuck, squarePublishOk: false }));
-  assertEquals([resumed.res.status, resumed.calls.deletes, resumed.calls.mails.length], [502, 0, 0]);
+Deno.test("B1b: Square refuses the order: the row stays, the team is told, no mail", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals(r.status, 502);
+    assertEquals(w.payments.length, 1);
+    assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
+    assertFalse(JSON.stringify(r.body).includes("customer@example.com"));
+  }, (w) => w.fault({ times: 99, match: (r) => r.path === "/v2/orders" }));
 });
-Deno.test("create-balance-invoice: no other host is reached", async () => {
-  const { calls } = await run(base());
-  for (const h of calls.hosts) assert(["db.test", "connect.squareupsandbox.com"].includes(h), h);
+
+Deno.test("B1c: a row the delivery trigger made (no job, amount differs) is refused; the same amount is adopted for this job", async () => {
+  const trig = (amount: number) => (w: World) => w.payments.push(stuckRow({ id: "pay-t", job_id: null, amount, delivery_date: "2026-12-30T00:00:00Z", due_date: "2027-01-14T00:00:00Z" }));
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [409, "conflict"]);
+    assertEquals([w.squareCalls.length, w.balanceMails.length], [0, 0]);
+    assertEquals(w.payments[0].amount, 625, "the trigger's row is not changed");
+  }, trig(625)); // no deposit counted: total - 0
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 200);
+    assertEquals([w.payments.length, w.payments[0].id, w.payments[0].job_id], [1, "pay-t", JOB]);
+    assertEquals(rowForMail(w, JOB)?.id, "pay-t");
+    assertEquals(w.balanceMails.length, 1);
+  }, trig(468.75));
+});
+
+Deno.test("B1d: the rerun finds the invoice we saved instead of rebuilding the request, even after the customer or job type changed", async () => {
+  await scenario(async (w, call, clock) => {
+    assertEquals((await call()).status, 500);
+    const before = w.squareCalls.filter((c) => c.method === "POST" && c.path === "/v2/invoices").length;
+    w.faults.length = 0;
+    w.quotes[0].quote_requests.email = "new-address@example.com";
+    w.quotes[0].quote_requests.job_type = "Something else";
+    clock.advance(40 * 24 * 3_600_000); // a late rerun: the old due date would be in the past
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals(w.squareCalls.filter((c) => c.method === "POST" && c.path === "/v2/invoices").length, before, "no second create");
+    assert(w.squareCalls.some((c) => c.method === "GET" && c.path.startsWith("/v2/invoices/")), "it asked Square for the saved invoice");
+    assertEquals([w.invoices.length, w.balanceMails.length], [1, 1]);
+  }, (w) => w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_url" in r.body }));
+});
+
+Deno.test("a stuck row with no invoice id and Square having forgotten its keys: the invoice already made is found by its number", async () => {
+  await scenario(async (w, call, clock) => {
+    assertEquals((await call()).status, 500); // draft made, id could not be saved
+    assertEquals(w.invoices.length, 1);
+    w.faults.length = 0;
+    clock.advance(3 * 60_000);
+    assertEquals((await call()).status, 200);
+    assertEquals([w.invoices.length, w.orders.length, published(w).length], [1, 1, 1]);
+  }, (w) => { w.rememberKeys = false; w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_id" in r.body && !("square_invoice_url" in r.body) }); });
+});
+
+Deno.test("B1e: the mail is refused: the answer is an error (not 'sent'), the team is told, the link is saved", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [502, "mail_failed"]);
+    assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
+    assert(rowForMail(w, JOB));
+  }, (w) => w.fault({ times: 99, match: (r) => r.path.endsWith("/functions/v1/send-balance-due-email") }));
+});
+
+Deno.test("B1e: Square publishes with no link: an error, the team is told, no mail", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [500, "no_link"]);
+    assertEquals([w.balanceMails.length, w.notifications.filter((n) => n.type === "system").length], [0, 1]);
+  }, (w) => { w.omitPublicUrl = true; });
+});
+
+Deno.test("a repeat after success is a plain 409 and makes nothing", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 200);
+    const again = await call();
+    assertEquals([again.status, again.body.code], [409, "already_exists"]);
+    assertEquals([w.invoices.length, w.balanceMails.length, w.notifications.length], [1, 1, 0]);
+  });
+});
+
+Deno.test("only a complete job can be billed", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 400);
+    assertEquals(w.squareCalls.length, 0);
+  }, (w) => { w.jobs[0].status = "intake"; });
+});
+
+Deno.test("two runs that find the same stuck row after the hold both try to take it: one wins, one invoice, one mail", async () => {
+  await scenario(async (w, call, clock) => {
+    clock.advance(10 * 60_000);
+    const rs = await Promise.all([call(), call(), call()]);
+    assertEquals(rs.filter((r) => r.status === 200).length, 1);
+    assertEquals([w.invoices.length, w.balanceMails.length, w.payments.length], [1, 1, 1]);
+  }, (w) => { w.yieldEachRequest = true; w.payments.push(stuckRow({ updated_at: "2026-12-30T10:00:00.000Z" })); });
 });

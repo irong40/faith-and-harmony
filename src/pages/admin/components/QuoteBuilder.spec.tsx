@@ -42,13 +42,18 @@ describe("QuoteBuilder deposit percentage", () => {
 });
 
 describe("create-deposit-invoice deposit percentage", () => {
-  it("invoice description says '50% deposit', not '25% deposit'", () => {
-    expect(edgeFnSource).toContain("50% deposit");
+  // These two tests used to demand a fixed "50% deposit" in the function. Every live quote with a deposit is at
+  // 25%, so the invoice told customers the wrong percentage. The percentage now comes from the quote's own
+  // deposit and total; the Deno tests in create-deposit-invoice/index.spec.ts run it with 25%, 33.33% and 50%.
+  it("invoice text does not hard-code a percentage; it is worked out from the quote", () => {
+    expect(edgeFnSource).not.toContain("50% deposit");
     expect(edgeFnSource).not.toContain("25% deposit");
+    expect(edgeFnSource).toContain("percentLabel(quote.deposit_amount, quote.total)");
   });
 
-  it("line item name says 'Deposit (50%)', not 'Deposit (25%)'", () => {
-    expect(edgeFnSource).toContain("Deposit (50%)");
+  it("line item name has no fixed percentage either", () => {
+    expect(edgeFnSource).not.toContain("Deposit (50%)");
     expect(edgeFnSource).not.toContain("Deposit (25%)");
+    expect(edgeFnSource).toContain("`Deposit (${pct})`");
   });
 });

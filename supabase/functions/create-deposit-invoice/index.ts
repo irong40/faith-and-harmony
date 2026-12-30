@@ -1,5 +1,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { makeAuthorizer } from "../_shared/caller_auth.ts";
+import { isUuid } from "../_shared/mail.ts";
+import { runInvoiceFlow } from "../_shared/invoice_flow.ts";
+import { dateInDays, dollarsToCents, percentLabel, plainText } from "../_shared/square_invoice.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -20,12 +23,8 @@ const SQUARE_BASE =
 
 const SQUARE_API_VERSION = "2024-01-18";
 
-// Returns YYYY-MM-DD date N days from today
-function futureDateStr(daysFromNow: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + daysFromNow);
-  return d.toISOString().split("T")[0];
-}
+const reply = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -62,218 +61,83 @@ Deno.serve(async (req) => {
     const { quote_id } = body as { quote_id: string };
 
     if (!quote_id) {
-      return new Response(
-        JSON.stringify({ error: "quote_id is required" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return reply(400, { error: "quote_id is required" });
+    }
+    if (!isUuid(quote_id)) {
+      return reply(400, { error: "quote_id is not valid" });
     }
 
-    // Idempotency guard: check for existing deposit payment
-    const { data: existing, error: existingError } = await supabase
-      .from("payments")
-      .select("id, square_invoice_id, status")
-      .eq("quote_id", quote_id)
-      .eq("payment_type", "deposit")
-      .maybeSingle();
-
-    if (existingError) {
-      console.error("Error checking existing payment:", existingError);
-      return new Response(
-        JSON.stringify({ error: "Failed to check existing payments" }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (existing) {
-      return new Response(
-        JSON.stringify({
-          error: "Deposit invoice already exists for this quote",
-          existing_payment_id: existing.id,
-          existing_square_invoice_id: existing.square_invoice_id,
-          status: existing.status,
-        }),
-        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // Fetch quote with customer email from quote_requests
+    // Fetch the quote with the customer's details from quote_requests
     const { data: quote, error: quoteError } = await supabase
       .from("quotes")
-      .select(`
-        id,
-        status,
-        total,
-        deposit_amount,
-        quote_requests (
-          name,
-          email,
-          job_type
-        )
-      `)
+      .select("id, status, total, deposit_amount, quote_requests (name, email, job_type)")
       .eq("id", quote_id)
       .maybeSingle();
 
     if (quoteError || !quote) {
-      return new Response(
-        JSON.stringify({ error: "Quote not found" }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return reply(404, { error: "Quote not found" });
     }
 
     // Guard: only accepted quotes trigger deposit
     if (quote.status !== "accepted") {
-      return new Response(
-        JSON.stringify({ error: `Quote status must be 'accepted'. Current: ${quote.status}` }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return reply(400, { error: `Quote status must be 'accepted'. Current: ${quote.status}` });
     }
 
-    const requestInfo = Array.isArray(quote.quote_requests)
-      ? quote.quote_requests[0]
-      : quote.quote_requests;
-
+    const requestInfo = Array.isArray(quote.quote_requests) ? quote.quote_requests[0] : quote.quote_requests;
     if (!requestInfo?.email) {
-      return new Response(
-        JSON.stringify({ error: "Customer email not found on quote request" }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      return reply(400, { error: "Customer email not found on quote request" });
     }
 
-    const depositAmountCents = Math.round(Number(quote.deposit_amount) * 100);
+    // The deposit is what the quote says it is, in dollars (quotes.deposit_amount is numeric(10,2)).
+    const depositDollars = Number(quote.deposit_amount ?? 0);
+    const depositCents = dollarsToCents(depositDollars);
+    const totalCents = dollarsToCents(quote.total);
+    if (!Number.isFinite(depositCents) || !Number.isFinite(totalCents) || depositCents < 0 || depositCents > totalCents) {
+      return reply(400, { error: "The quote's deposit is not a valid amount", code: "bad_amount" });
+    }
+    if (depositCents === 0) {
+      // Nothing is owed up front. No invoice, no payments row (the table requires an amount above 0).
+      return reply(200, { success: true, skipped: "no deposit is due on this quote" });
+    }
+
     const shortId = quote_id.slice(0, 8).toUpperCase();
+    const pct = percentLabel(quote.deposit_amount, quote.total);
+    const label = pct ? `Deposit (${pct})` : "Deposit";
+    const job = plainText(requestInfo.job_type, "aerial services");
 
-    // Step 1: Create invoice in Square (DRAFT state)
-    const createBody = {
-      idempotency_key: `dep-${quote_id}`,
-      invoice: {
-        location_id: SQUARE_LOCATION_ID,
-        primary_recipient: {
-          email_address: requestInfo.email,
-        },
-        payment_requests: [
-          {
-            request_type: "BALANCE",
-            due_date: futureDateStr(3),
-            automatic_payment_source: "NONE",
-            reminders: [],
-          },
-        ],
-        delivery_method: "EMAIL",
-        invoice_number: `SAI-DEP-${shortId}`,
-        title: "Sentinel Aerial Inspections — Deposit Invoice",
-        description: `50% deposit for ${requestInfo.job_type ?? "aerial services"} — Job ${shortId}`,
-        line_items: [
-          {
-            name: `Deposit (50%) — ${requestInfo.job_type ?? "Aerial Services"}`,
-            quantity: "1",
-            base_price_money: {
-              amount: depositAmountCents,
-              currency: "USD",
-            },
-          },
-        ],
-      },
-    };
-
-    const createResp = await fetch(`${SQUARE_BASE}/v2/invoices`, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${SQUARE_ACCESS_TOKEN}`,
-        "Content-Type": "application/json",
-        "Square-Version": SQUARE_API_VERSION,
-      },
-      body: JSON.stringify(createBody),
+    const result = await runInvoiceFlow({
+      db: supabase,
+      square: { base: SQUARE_BASE, token: SQUARE_ACCESS_TOKEN, locationId: SQUARE_LOCATION_ID, version: SQUARE_API_VERSION },
+      type: "deposit",
+      quoteId: quote_id,
+      amountDollars: depositCents / 100,
+      amountCents: depositCents,
+      email: requestInfo.email,
+      name: requestInfo.name,
+      deliveryMethod: "EMAIL",
+      invoiceNumber: `SAI-DEP-${shortId}`,
+      title: "Sentinel Aerial Inspections - Deposit Invoice",
+      description: `${label} for ${job}, job ${shortId}. Faith and Harmony LLC.`,
+      lineName: `${label} - ${job}`,
+      dueDate: dateInDays(3),
+      idemKey: `dep-${quote_id}`,
     });
 
-    if (!createResp.ok) {
-      const errBody = await createResp.json();
-      console.error("Square create invoice failed:", errBody);
-      return new Response(
-        JSON.stringify({ error: "Square invoice creation failed", details: errBody }),
-        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    if (result.ok) {
+      console.log(`Deposit invoice ready: payment=${result.paymentId}, square=${result.invoiceId}, quote=${quote_id}`);
+      return reply(200, { success: true, payment_id: result.paymentId, square_invoice_id: result.invoiceId, square_invoice_url: result.invoiceUrl });
     }
-
-    const createData = await createResp.json();
-    const squareInvoice = createData.invoice;
-
-    // Step 2: Publish invoice — triggers Square to email the customer
-    const publishResp = await fetch(
-      `${SQUARE_BASE}/v2/invoices/${squareInvoice.id}/publish`,
-      {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${SQUARE_ACCESS_TOKEN}`,
-          "Content-Type": "application/json",
-          "Square-Version": SQUARE_API_VERSION,
-        },
-        body: JSON.stringify({
-          idempotency_key: `pub-dep-${quote_id}`,
-          version: squareInvoice.version,
-        }),
-      }
-    );
-
-    if (!publishResp.ok) {
-      const errBody = await publishResp.json();
-      console.error("Square publish invoice failed:", errBody);
-      // Invoice was created but not published — log and return error
-      // The square_invoice_id is not stored yet; admin can retry
-      return new Response(
-        JSON.stringify({ error: "Square invoice publish failed", square_invoice_id: squareInvoice.id, details: errBody }),
-        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const publishData = await publishResp.json();
-    const publishedInvoice = publishData.invoice;
-
-    // Step 3: Insert payments row in Supabase
-    const { data: payment, error: insertError } = await supabase
-      .from("payments")
-      .insert({
-        quote_id: quote_id,
-        payment_type: "deposit",
-        status: "pending",
-        amount: Number(quote.deposit_amount),
-        square_invoice_id: publishedInvoice.id,
-        square_invoice_url: publishedInvoice.public_url ?? null,
-        customer_email: requestInfo.email,
-      })
-      .select("id")
-      .single();
-
-    if (insertError) {
-      console.error("Supabase insert failed after Square invoice published:", insertError);
-      // Critical: Square invoice is live but Supabase record failed
-      // Log the Square invoice ID for manual reconciliation
-      console.error("RECONCILIATION NEEDED: Square invoice", publishedInvoice.id, "for quote", quote_id);
-      return new Response(
-        JSON.stringify({
-          error: "Payment record insert failed",
-          square_invoice_id: publishedInvoice.id,
-          square_invoice_url: publishedInvoice.public_url,
-        }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    console.log(`Deposit invoice created: payment=${payment.id}, square=${publishedInvoice.id}, quote=${quote_id}`);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        payment_id: payment.id,
-        square_invoice_id: publishedInvoice.id,
-        square_invoice_url: publishedInvoice.public_url,
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    console.error(`Deposit invoice not completed for quote ${quote_id}: ${result.code}: ${result.message}`);
+    if (result.invoiceId) console.error("RECONCILIATION NEEDED: Square invoice", result.invoiceId, "payment", result.paymentId, "quote", quote_id);
+    const status = result.code === "already_exists" || result.code === "in_progress" || result.code === "conflict" ? 409 : result.code === "square_failed" ? 502 : 500;
+    return reply(status, {
+      error: result.code === "already_exists" ? "Deposit invoice already exists for this quote" : result.message,
+      code: result.code,
+      payment_id: result.paymentId,
+      square_invoice_id: result.invoiceId,
+    });
   } catch (err) {
-    console.error("Unexpected error:", err);
-    return new Response(
-      JSON.stringify({ error: "Internal error" }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
+    console.error("Unexpected error:", err instanceof Error ? err.message : "unknown");
+    return reply(500, { error: "Internal error" });
   }
 });

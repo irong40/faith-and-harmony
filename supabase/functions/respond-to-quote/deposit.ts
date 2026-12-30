@@ -1,24 +1,36 @@
-// Asks create-deposit-invoice for the deposit invoice after a customer accepts a quote.
-// The caller does not wait for it, so the only trace of a refusal is this log line: it carries
-// the status, never the reply body, and never a key.
-export function triggerDepositInvoice(
+// Asks create-deposit-invoice for the deposit invoice after a customer accepts a quote, and waits for the answer.
+// The answer is sorted into four outcomes so the caller can decide who has to be told:
+//   ok       the invoice exists (made now, or made earlier, or no deposit is due)
+//   failed   create-deposit-invoice answered and did not make it
+//   unknown  no answer (timeout, network): the invoice may or may not exist
+// Only a status and a code are kept, never the reply body, a key or an address.
+export type DepositOutcome =
+  | { outcome: "ok" }
+  | { outcome: "failed"; status: number; code: string }
+  | { outcome: "unknown"; reason: string };
+
+export async function requestDepositInvoice(
   fetcher: typeof fetch,
   supabaseUrl: string,
   serviceKey: string,
   quoteId: string,
-): Promise<void> {
-  return fetcher(`${supabaseUrl}/functions/v1/create-deposit-invoice`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${serviceKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ quote_id: quoteId }),
-  }).then((res) => {
-    if (!res.ok) {
-      console.error(`Deposit invoice not created for quote ${quoteId}: create-deposit-invoice answered ${res.status}`);
-    }
-  }).catch((err) => {
-    console.error("Failed to trigger deposit invoice creation:", err instanceof Error ? err.name : "unknown");
-  });
+  timeoutMs = 50_000,
+): Promise<DepositOutcome> {
+  try {
+    const res = await fetcher(`${supabaseUrl}/functions/v1/create-deposit-invoice`, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${serviceKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ quote_id: quoteId }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let code = "";
+    try {
+      const body = await res.json();
+      code = typeof body?.code === "string" ? body.code.slice(0, 40) : "";
+    } catch (_e) { /* no body */ }
+    if (res.ok || (res.status === 409 && code === "already_exists")) return { outcome: "ok" };
+    return { outcome: "failed", status: res.status, code };
+  } catch (err) {
+    return { outcome: "unknown", reason: err instanceof Error ? err.name : "unknown" };
+  }
 }

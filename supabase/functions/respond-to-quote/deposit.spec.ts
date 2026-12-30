@@ -1,43 +1,36 @@
-// respond-to-quote asks create-deposit-invoice for the deposit invoice and does not wait. A refusal
-// used to vanish. These tests make sure it is logged (status only) and that the call itself is unchanged.
+// requestDepositInvoice: waits for create-deposit-invoice and sorts the answer into ok, failed or unknown.
+// It keeps a status and a code only, never the reply body or the key.
 // Run: DENO_NO_PACKAGE_JSON=1 deno test --no-lock --node-modules-dir=none --allow-env <this file>
-import { assertEquals, assertFalse, assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { triggerDepositInvoice } from "./deposit.ts";
+import { assertEquals, assertFalse } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { requestDepositInvoice } from "./deposit.ts";
 
 const QUOTE = "33333333-3333-4333-8333-333333333333";
+const go = (f: typeof fetch, timeout?: number) => requestDepositInvoice(f, "http://db.test", "service-role-key", QUOTE, timeout);
+const answer = (status: number, body: unknown) => (() => Promise.resolve(Response.json(body as object, { status }))) as unknown as typeof fetch;
 
-async function capture(fetcher: typeof fetch) {
-  const logs: string[] = [];
-  const real = console.error;
-  console.error = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
-  try {
-    await triggerDepositInvoice(fetcher, "http://db.test", "service-role-key", QUOTE);
-  } finally {
-    console.error = real;
-  }
-  return logs;
-}
-
-Deno.test("deposit trigger: sends the service key and the quote id to create-deposit-invoice, and logs nothing when it works", async () => {
+Deno.test("deposit request: sends the service key and the quote id to create-deposit-invoice", async () => {
   const sent: Array<{ url: string; auth: string | null; body: string }> = [];
-  const logs = await capture(((url: string, init: RequestInit) => {
+  const r = await go(((url: string, init: RequestInit) => {
     sent.push({ url, auth: new Headers(init.headers).get("authorization"), body: String(init.body) });
-    return Promise.resolve(new Response("{}", { status: 200 }));
+    return Promise.resolve(Response.json({ success: true }));
   }) as unknown as typeof fetch);
+  assertEquals(r, { outcome: "ok" });
   assertEquals(sent, [{ url: "http://db.test/functions/v1/create-deposit-invoice", auth: "Bearer service-role-key", body: JSON.stringify({ quote_id: QUOTE }) }]);
-  assertEquals(logs, []);
 });
-Deno.test("deposit trigger: a refused or failed reply is logged with its status, never the body or the key", async () => {
-  for (const status of [401, 403, 409, 500]) {
-    const logs = await capture((() => Promise.resolve(new Response('{"error":"secret detail"}', { status }))) as unknown as typeof fetch);
-    assertEquals(logs.length, 1, String(status));
-    assertStringIncludes(logs[0], String(status));
-    assertStringIncludes(logs[0], QUOTE);
-    assertFalse(/secret detail|service-role-key/.test(logs[0]));
-  }
+Deno.test("deposit request: an existing invoice counts as done; every other 409 and every error status is a failure", async () => {
+  assertEquals(await go(answer(409, { code: "already_exists" })), { outcome: "ok" });
+  assertEquals(await go(answer(409, { code: "in_progress" })), { outcome: "failed", status: 409, code: "in_progress" });
+  assertEquals(await go(answer(409, { code: "conflict" })), { outcome: "failed", status: 409, code: "conflict" });
+  assertEquals(await go(answer(502, { code: "square_failed" })), { outcome: "failed", status: 502, code: "square_failed" });
+  assertEquals(await go(answer(401, { error: "x" })), { outcome: "failed", status: 401, code: "" });
 });
-Deno.test("deposit trigger: a network failure is logged and does not throw", async () => {
-  const logs = await capture((() => Promise.reject(new TypeError("connection refused to http://x?key=service-role-key"))) as unknown as typeof fetch);
-  assertEquals(logs.length, 1);
-  assertFalse(logs[0].includes("service-role-key"));
+Deno.test("deposit request: no answer is 'unknown', not 'failed', and carries only the error name", async () => {
+  const r = await go((() => Promise.reject(new TypeError("connect ECONNRESET secret-host.example"))) as unknown as typeof fetch);
+  assertEquals(r, { outcome: "unknown", reason: "TypeError" });
+  assertFalse(JSON.stringify(r).includes("secret-host"));
+});
+Deno.test("deposit request: a call that does not answer in time is 'unknown'", async () => {
+  const hang = ((_u: string, init: RequestInit) => new Promise((_res, rej) => init.signal!.addEventListener("abort", () => rej(init.signal!.reason)))) as unknown as typeof fetch;
+  const r = await go(hang, 20);
+  assertEquals(r.outcome, "unknown");
 });
