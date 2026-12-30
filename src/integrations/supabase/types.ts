@@ -1735,7 +1735,7 @@ export type Database = {
           created_at: string
           error_message: string | null
           id: string
-          lead_id: string
+          lead_id: string | null
           open_count: number | null
           opened_at: string | null
           recipient_email: string
@@ -1751,7 +1751,7 @@ export type Database = {
           created_at?: string
           error_message?: string | null
           id?: string
-          lead_id: string
+          lead_id?: string | null
           open_count?: number | null
           opened_at?: string | null
           recipient_email: string
@@ -1767,7 +1767,7 @@ export type Database = {
           created_at?: string
           error_message?: string | null
           id?: string
-          lead_id?: string
+          lead_id?: string | null
           open_count?: number | null
           opened_at?: string | null
           recipient_email?: string
@@ -3903,6 +3903,7 @@ export type Database = {
       }
       scheduled_emails: {
         Row: {
+          attempt_count: number
           context: Json | null
           created_at: string
           email_tracking_id: string | null
@@ -3918,6 +3919,7 @@ export type Database = {
           status: Database["public"]["Enums"]["scheduled_email_status"]
         }
         Insert: {
+          attempt_count?: number
           context?: Json | null
           created_at?: string
           email_tracking_id?: string | null
@@ -3933,6 +3935,7 @@ export type Database = {
           status?: Database["public"]["Enums"]["scheduled_email_status"]
         }
         Update: {
+          attempt_count?: number
           context?: Json | null
           created_at?: string
           email_tracking_id?: string | null

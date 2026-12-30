@@ -51,6 +51,48 @@ const corsHeaders: Record<string, string> = {
 
 export const BATCH_LIMIT = 20;
 
+/**
+ * A row that fails to send is tried again on the next run, up to this many failed
+ * attempts in all (runs are two hours apart in business hours). After that it is closed
+ * as skipped with a reason, so a row that always fails cannot sit in the batch forever
+ * (BATCH_LIMIT rows that always fail would block all other mail).
+ */
+export const MAX_ATTEMPTS = 5;
+
+/** One line, at most 150 characters, safe to store as a reason. */
+function reasonText(value: unknown): string {
+  const raw = value instanceof Error ? value.message : String(value ?? '');
+  return subjectLine(raw).slice(0, 150);
+}
+
+/**
+ * Count one failed attempt on a due row. Below MAX_ATTEMPTS the row goes back to pending
+ * (live behaviour), with the count and the last error. At MAX_ATTEMPTS it is closed as
+ * skipped with a reason. `from` is the status the row has now: 'sent' after the claim,
+ * 'pending' before it. If the table has no attempt_count column yet (this function
+ * deployed before the migration), the update is repeated without it, which is exactly
+ * what the previous version did. Returns the error text when the row could not be updated.
+ */
+async function recordFailure(
+  db: Db,
+  row: { id: string; attempt_count?: unknown },
+  from: 'pending' | 'sent',
+  error: unknown,
+): Promise<{ gaveUp: boolean; updateError: string | null }> {
+  const attempts = (Number(row.attempt_count) || 0) + 1;
+  const gaveUp = attempts >= MAX_ATTEMPTS;
+  const reason = reasonText(error);
+  const base: Record<string, unknown> = gaveUp
+    ? { status: 'skipped', skip_reason: `Gave up after ${attempts} failed attempts. Last error: ${reason}` }
+    : { status: 'pending', skip_reason: `Send failed (will retry, attempt ${attempts} of ${MAX_ATTEMPTS}): ${reason}` };
+  if (from === 'sent') Object.assign(base, { sent_at: null, email_tracking_id: null });
+  const write = (payload: Record<string, unknown>) =>
+    db.from('scheduled_emails').update(payload).eq('id', row.id).eq('status', from);
+  let { error: updateError } = await write({ ...base, attempt_count: attempts });
+  if (updateError) ({ error: updateError } = await write(base));
+  return { gaveUp, updateError: updateError ? String(updateError.message ?? updateError) : null };
+}
+
 /** Cold outreach sequences: stop when the lead converts or says not interested. */
 export const OUTREACH_SEQUENCES = new Set(['outreach_drip', 'outreach_construction']);
 
@@ -256,9 +298,10 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
               `Opt-out state unreadable for ${email.id} (${email.recipient_email}) — holding, not sending:`,
               suppressionError,
             );
+            const held = await recordFailure(supabase, email, 'pending', 'Opt-out state unreadable');
             results.failed++;
             results.errors.push(
-              `Opt-out state unreadable for ${email.recipient_email}; held as pending`,
+              `Opt-out state unreadable for ${email.recipient_email}; ${held.gaveUp ? 'closed after repeated failures' : 'held as pending'}`,
             );
             continue;
           }
@@ -312,6 +355,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
 
         if (trackingError) {
           console.error(`Tracking record failed for ${email.id}:`, trackingError);
+          await recordFailure(supabase, email, 'pending', `Tracking: ${trackingError.message}`);
           results.failed++;
           results.errors.push(`Tracking: ${trackingError.message}`);
           continue;
@@ -342,6 +386,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
             .from('email_tracking')
             .update({ status: 'failed', error_message: `Claim failed: ${claimError.message}` })
             .eq('id', trackingRecord.id);
+          await recordFailure(supabase, email, 'pending', `Claim: ${claimError.message}`);
           results.failed++;
           results.errors.push(`Claim: ${claimError.message}`);
           continue;
@@ -379,20 +424,13 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           // unverified sending domain) retries on the next run instead of being
           // permanently lost. Only genuine skips (lead converted, no template)
           // are marked terminal 'skipped' above. The error is recorded for visibility.
-          const { error: revertError } = await supabase
-            .from('scheduled_emails')
-            .update({
-              status: 'pending',
-              sent_at: null,
-              email_tracking_id: null,
-              skip_reason: `Send failed (will retry): ${emailError.message}`,
-            })
-            .eq('id', email.id);
+          const reverted = await recordFailure(supabase, email, 'sent', emailError.message);
+          const revertError = reverted.updateError ? { message: reverted.updateError } : null;
 
           if (revertError) {
             // Row is stuck 'sent' without a delivered email — fail loud so it
             // surfaces in logs; it will NOT be retried automatically.
-            console.error(`CRITICAL: failed to revert ${email.id} to pending after send failure — email will not retry:`, revertError);
+            console.error(`CRITICAL: failed to revert ${email.id} to pending after send failure — email will not retry:`, revertError.message);
             results.errors.push(`Revert: ${revertError.message}`);
           }
 
@@ -447,6 +485,8 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
 
       } catch (emailErr) {
         console.error(`Error processing email ${email.id}:`, emailErr);
+        // Still pending (an error before the claim): count it. A row already claimed is 'sent' and is left alone.
+        await recordFailure(supabase, email, 'pending', emailErr).catch(() => undefined);
         results.failed++;
         results.errors.push(emailErr instanceof Error ? emailErr.message : 'Unknown error');
       }
