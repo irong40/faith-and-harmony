@@ -30,6 +30,39 @@ export function subjectLine(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200);
 }
 
+// One check for "is this a mailbox address", shared by every function that mails or stores one.
+// It accepts what real mailboxes use: the letters, digits and symbols RFC 5322 allows in an
+// unquoted local part (apostrophe, plus, ampersand, slash and so on, so pat.o'brien@example.com
+// and a+b@x.org pass) and accented or non-Latin letters. It refuses everything that could end a
+// header or start a second address: space, tab, CR, LF, NEL, line and paragraph separators,
+// angle brackets, comma, semicolon, colon, quotes, parentheses, brackets, backslash, a second @.
+const LOCAL_CHAR = String.raw`[\p{L}\p{N}\p{M}!#$%&'*+/=?^_\x60{|}~-]`;
+const LOCAL = new RegExp(`^${LOCAL_CHAR}+(?:\\.${LOCAL_CHAR}+)*$`, "u");
+const LABEL = /^[\p{L}\p{N}\p{M}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?$/u;
+
+export function isMailableAddress(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 6 || value.length > 254) return false;
+  const at = value.indexOf("@");
+  if (at < 1 || at !== value.lastIndexOf("@")) return false;
+  const local = value.slice(0, at), domain = value.slice(at + 1);
+  if (local.length > 64 || domain.length > 253 || !LOCAL.test(local)) return false;
+  const labels = domain.split(".");
+  return labels.length >= 2 && labels.every((l) => l.length <= 63 && LABEL.test(l));
+}
+
+/**
+ * The inbox an address delivers to, for COUNTING only: lower case, and anything after a "+" in the
+ * local part dropped (victim+1@x.com and victim+2@x.com are one inbox). Mail still goes to the
+ * address as typed.
+ */
+export function inboxKey(email: string): string {
+  const v = email.trim().toLowerCase();
+  const at = v.lastIndexOf("@");
+  if (at < 1) return v;
+  const local = v.slice(0, at), plus = local.indexOf("+");
+  return `${plus > 0 ? local.slice(0, plus) : local}${v.slice(at)}`;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 

@@ -33,7 +33,7 @@ export async function handleGenerateProposal(req: Request, deps: ProposalDeps): 
       return json(400, { error: "serviceRequest is required" });
     }
 
-    const prompt = `You are a professional business proposal writer for Faith & Harmony LLC, a technology and creative services company. Generate a professional proposal based on the following service request:
+    const prompt = `You are a professional business proposal writer for Faith and Harmony LLC, a technology and creative services company. Generate a professional proposal based on the following service request:
 
 Service Type: ${text(serviceName, 200)}
 Client Name: ${text(serviceRequest.client_name, 200)}

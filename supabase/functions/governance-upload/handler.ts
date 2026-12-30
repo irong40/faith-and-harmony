@@ -4,6 +4,11 @@
 // refuses every request, so a missing variable can never leave the door open.
 // The only sender today is scripts/publish-finance-docs.mjs, which reads the same
 // variable name from its environment or .env.
+//
+// ROLLS FORWARD ONLY. The old version had a fixed guard value written in its source. That value
+// was shown in a terminal and is treated as exposed, so it must never be live again. There is no
+// saved copy to roll back to, on purpose. If this function misbehaves, fix it forward, or leave
+// it refusing (503 or 403): uploads stop, nothing else is harmed.
 import { corsHeaders, json } from "../_shared/mail.ts";
 
 export interface GovernanceDeps {

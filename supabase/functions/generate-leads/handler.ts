@@ -298,7 +298,7 @@ export async function handleGenerateLeads(req: Request, deps: LeadsDeps): Promis
           const prompt = `Write a brief, professional cold email to ${result.companyName}, a ${result.niche} in ${result.city}, ${result.state}. 
           
 The email should:
-- Introduce Faith & Harmony's professional drone photography services
+- Introduce Faith and Harmony's professional drone photography services
 - Highlight benefits for their specific industry (property marketing, construction progress, roof inspections, etc.)
 - Be concise (under 150 words)
 - Include a clear call to action for scheduling a demo flight
