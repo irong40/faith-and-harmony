@@ -121,13 +121,7 @@ export async function handleQuoteConfirmation(req: Request, deps: ConfirmDeps): 
       }
     };
 
-    // Bounded attempts, never given back: overall per hour, then per row. A counter that cannot be read refuses.
-    const allTries = await takeRateLimitW(deps.db, "quote-confirmation:attempts-overall", "all", LIMITS.attemptsOverall, LIMITS.attemptsOverallWindow);
-    if (allTries.result === "error") return json(503, { error: "Please try again later." });
-    if (allTries.result === "limited") {
-      console.warn("Confirmation attempts over the hourly cap, nothing sent");
-      return json(429, { error: "Too many attempts. Please try again later." });
-    }
+    // Bounded attempts for one row, never given back. A counter that cannot be read refuses.
     const tries = await takeRateLimitW(deps.db, "quote-confirmation:attempts", row.id, LIMITS.attemptsPerRow, LIMITS.rowWindow);
     if (tries.result === "error") return json(503, { error: "Please try again later." });
     if (tries.result === "limited") return json(429, { error: "Too many attempts for this request." });
@@ -157,6 +151,22 @@ export async function handleQuoteConfirmation(req: Request, deps: ConfirmDeps): 
         return json(429, { error: "Too many confirmations. Please try again later." });
       }
       taken.push([bucket, key, taking.windowStart]);
+    }
+
+    // The overall attempts count comes last, just before the send, so only a call that is really about to
+    // send uses it: not a replay of a row already sent, not a call refused by the row, inbox or mail cap.
+    // It is never given back (refused sends count), and it is not the mails-sent count above.
+    const allTries = await takeRateLimitW(deps.db, "quote-confirmation:attempts-overall", "all", LIMITS.attemptsOverall, LIMITS.attemptsOverallWindow);
+    if (allTries.result === "error") {
+      await giveBack();
+      return json(503, { error: "Please try again later." });
+    }
+    if (allTries.result === "limited") {
+      await giveBack();
+      // Mail is held for everyone: the lead is saved, so tell the team (once an hour) like the other overall hold.
+      console.warn("Confirmation held (attempts cap), mail not sent");
+      await alertHeld(deps.db, "quote-confirmation-email", "overall", "/admin/quote-requests", QUOTES);
+      return json(429, { error: "Too many attempts. Please try again later." });
     }
 
     try {

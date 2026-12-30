@@ -33,6 +33,7 @@ const req = (url: string, init: { body?: unknown; headers?: Record<string, strin
  * below zero) and simple tables. A select returns only the columns it asked for, so code that forgets
  * a column it needs fails here as it would on the real database.
  */
+const seenIdsFor = new WeakMap<Map<string, number>, Set<string>>();
 const HOUR1 = "2026-12-29T15:00:00+00:00";
 const HOUR2 = "2026-12-29T16:00:00+00:00";
 function fakeDb(
@@ -53,6 +54,9 @@ function fakeDb(
   } = {},
 ) {
   const counters = opts.counters ?? new Map<string, number>();
+  // notifications.id is a primary key: databases that share counters (one real database) share the ids seen.
+  if (!seenIdsFor.has(counters)) seenIdsFor.set(counters, new Set());
+  const seenIds = seenIdsFor.get(counters)!;
   const clock = opts.clock ?? { w: HOUR1 };
   const wkey = (b: unknown, k: unknown, w: string) => (w === HOUR1 ? `${b}|${k}` : `${b}|${k}|${w}`);
   const writes: Row[] = [];
@@ -113,6 +117,13 @@ function fakeDb(
             ),
           maybeSingle: () => Promise.resolve({ data: project(hits()[0]) ?? null, error: null }),
           then: (ok: (v: unknown) => unknown) => {
+            if (inserted && table === "notifications" && written && typeof written.id === "string") {
+              if (seenIds.has(written.id)) {
+                written.failed = true; // the primary key refused it: the first row stands
+                return Promise.resolve({ data: null, error: { code: "23505", message: "duplicate key value" } }).then(ok);
+              }
+              if (!opts.notifFails) seenIds.add(written.id);
+            }
             if (inserted && opts.notifFails && table === "notifications") {
               if (written) written.failed = true; // recorded, but the database refused it
               return Promise.resolve({ data: null, error: { code: "23514", message: "refused" } }).then(ok);
@@ -451,6 +462,77 @@ Deno.test("quote-confirmation-email: ACCEPTED, a stranger who types a customer's
   const tomorrow = new Map([...counters].filter(([k]) => !k.startsWith("quote-confirmation:recipient")));
   assertEquals((await handleQuoteConfirmation(conf({ request_id: idN(5) }), confDeps({ quote_requests: [row({ id: idN(5), email: "pat@gmail.com" })] }, { counters: tomorrow }).deps)).status, 200);
 });
+Deno.test("quote-confirmation-email: one saved row and 130 calls do not stop the next customer's confirmation (qcheck r2 finding 1)", async () => {
+  const counters = new Map<string, number>();
+  const quiet = { warn: console.warn, error: console.error };
+  console.warn = console.error = () => {};
+  try {
+    const statuses: number[] = [];
+    let sent = 0;
+    for (let i = 0; i < 130; i++) {
+      const t = confDeps({ quote_requests: [row({ id: idN(1), email: "stranger@example.com" })] }, { counters });
+      statuses.push((await handleQuoteConfirmation(conf({ request_id: idN(1) }), t.deps)).status);
+      sent += t.mails.length;
+    }
+    assertEquals(sent, 1); // the row is confirmed once
+    assertEquals(statuses.slice(0, 5), [200, 200, 200, 200, 200]); // replays: success, nothing sent
+    assertEquals(statuses.slice(5).every((s) => s === 429), true); // then the per-row attempts cap
+    // Replays used none of the hour's attempts: only the one real send did.
+    assertEquals(counters.get(`quote-confirmation:attempts-overall|${await sha("all")}`), 1);
+    // The next real customer is confirmed.
+    const real = confDeps({ quote_requests: [row({ id: idN(2), email: "real@example.com" })] }, { counters });
+    assertEquals((await handleQuoteConfirmation(conf({ request_id: idN(2) }), real.deps)).status, 200);
+    assertEquals(real.mails.map((m) => m.to), ["real@example.com"]);
+  } finally {
+    Object.assign(console, quiet);
+  }
+});
+Deno.test("quote-confirmation-email: the same attack spread over many rows: sends that succeed are stopped by the mail cap with an alert, sends that fail by the attempts cap with an alert, and the team is told either way", async () => {
+  const quiet = { warn: console.warn, error: console.error };
+  console.warn = console.error = () => {};
+  try {
+    // (a) 130 rows, each called 5 times, Resend accepts: 60 mails, then the mail cap holds the rest, and the team is mailed once.
+    const a = new Map<string, number>();
+    const bellsA: Row[] = [];
+    let sentA = 0;
+    for (let i = 0; i < 130; i++) {
+      for (let k = 0; k < 5; k++) {
+        const t = confDeps({ quote_requests: [row({ id: idN(i), email: `s${i}@example.com` })] }, { counters: a });
+        await handleQuoteConfirmation(conf({ request_id: idN(i) }), t.deps);
+        sentA += t.mails.length;
+        bellsA.push(...heldBells(t.f));
+      }
+    }
+    assertEquals(sentA, CONF.overall);
+    assertEquals(bellsA.length, 1);
+    assertEquals(bellsA[0].send_email, true);
+    // (b) Resend refuses every send: 24 rows x 5 calls use the 120 attempts, then a real customer is held AND the team is mailed.
+    const b = new Map<string, number>();
+    const bellsB: Row[] = [];
+    let reached = 0;
+    for (let i = 0; i < 24; i++) {
+      for (let k = 0; k < 5; k++) {
+        const t = confDeps({ quote_requests: [row({ id: idN(i), email: `r${i}@example.com` })] }, { counters: b });
+        (t.deps as any).sendMail = () => (reached++, Promise.reject(new Error("Resend refused the mail (500)")));
+        await handleQuoteConfirmation(conf({ request_id: idN(i) }), t.deps);
+      }
+    }
+    assertEquals(reached, CONF.attemptsOverall);
+    const real = confDeps({ quote_requests: [row({ id: idN(500), email: "real@example.com" })] }, { counters: b });
+    assertEquals((await handleQuoteConfirmation(conf({ request_id: idN(500) }), real.deps)).status, 429);
+    assertEquals(real.mails.length, 0);
+    bellsB.push(...heldBells(real.f));
+    assertEquals(bellsB.length, 1); // the team is told
+    assertEquals(bellsB[0].send_email, true);
+    assertStringIncludes(bellsB[0].body, "may be real customers");
+    // The held customer's counts were given back: the row is free to retry in the next hour.
+    assertEquals(counters_value(b, `quote-confirmation:row|${await sha(idN(500))}`), 0);
+    assertEquals(counters_value(b, `quote-confirmation:recipient|${await sha("real@example.com")}`), 0);
+  } finally {
+    Object.assign(console, quiet);
+  }
+});
+const counters_value = (c: Map<string, number>, k: string) => c.get(k);
 Deno.test("quote-confirmation-email: the held alert mails the team, once an hour for each kind, and a held mail names no one", async () => {
   const counters = new Map<string, number>();
   const bells: Row[] = [];
@@ -686,27 +768,33 @@ Deno.test("quote-request: the general reply shares the 2-a-day count with the Se
   assertEquals(t.texts.filter((m) => (m.to as string[]).includes("pat@example.com")).length, 0); // the general reply is refused by the shared count
   assertEquals(t.texts.filter((m) => (m.to as string[]).includes("info@faithandharmonyllc.com")).length, 1); // the team still hears
 });
-Deno.test("quote-request: a refused or failed general reply gives its count back, so three refused replies do not use up the day", async () => {
+Deno.test("quote-request: a reply Resend clearly refused gives its count back; a send that threw (answer lost, it may have gone out) keeps it", async () => {
   const quiet = { warn: console.warn, error: console.error };
   console.warn = console.error = () => {};
   try {
-    for (const mode of ["refuseReply", "throwReply"] as const) {
-      const counters = new Map<string, number>();
-      const visitor = (t: ReturnType<typeof qrDeps>) => t.texts.filter((m) => (m.to as string[]).includes("victim@example.com"));
-      // Three requests whose replies Resend refuses (or that throw): each one gives its count back.
-      for (let i = 0; i < 3; i++) {
-        const t = qrDeps({ counters }, mode);
-        assertEquals((await handleQuoteRequest(qr({ ...formBody, service_line: "web", email: "victim@example.com" }, `198.51.100.${i}`), t.deps)).status, 200, `${mode} ${i}`);
-        assertEquals(visitor(t).length, 1, `${mode} ${i}: the reply was tried`); // not blocked by the earlier refusals
-      }
-      const key = `quote-confirmation:recipient|${await sha("victim@example.com")}`;
-      assertEquals(counters.get(key), 0, mode);
-      // Then Resend recovers: the reply goes out, and that one keeps its count.
-      const ok = qrDeps({ counters });
-      await handleQuoteRequest(qr({ ...formBody, service_line: "web", email: "victim@example.com" }, "198.51.100.9"), ok.deps);
-      assertEquals(visitor(ok).length, 1, mode);
-      assertEquals(counters.get(key), 1, mode);
+    const visitor = (t: ReturnType<typeof qrDeps>) => t.texts.filter((m) => (m.to as string[]).includes("victim@example.com"));
+    const send = (counters: Map<string, number>, mode: any, ip: string) => {
+      const t = qrDeps({ counters }, mode);
+      return handleQuoteRequest(qr({ ...formBody, service_line: "web", email: "victim@example.com" }, ip), t.deps).then((r) => ({ r, t }));
+    };
+    const key = `quote-confirmation:recipient|${await sha("victim@example.com")}`;
+    // Refused by Resend: every count goes back, so three refused replies do not use up the day.
+    const refused = new Map<string, number>();
+    for (let i = 0; i < 3; i++) {
+      const { r, t } = await send(refused, "refuseReply", `198.51.100.${i}`);
+      assertEquals(r.status, 200);
+      assertEquals(visitor(t).length, 1, `refused ${i}: the reply was tried`);
     }
+    assertEquals(refused.get(key), 0);
+    const ok = await send(refused, false, "198.51.100.9");
+    assertEquals(visitor(ok.t).length, 1);
+    assertEquals(refused.get(key), 1);
+    // Threw: the mail may have gone out and has no idempotency key, so the count stays. Two of them use the day's two.
+    const thrown = new Map<string, number>();
+    const tried: number[] = [];
+    for (let i = 0; i < 3; i++) tried.push(visitor((await send(thrown, "throwReply", `198.51.100.${i}`)).t).length);
+    assertEquals(tried, [1, 1, 0]); // the third is not sent: no more than 2 tries a day, however they end
+    assertEquals(thrown.get(key), 3); // the third call was counted and refused, as any refused call is
   } finally {
     Object.assign(console, quiet);
   }
@@ -754,7 +842,7 @@ Deno.test("quote-request: a bell the database refuses does not fail the request,
     const h = qrDeps({ counters });
     await handleQuoteRequest(qr({ ...formBody, email: "pat+9@example.com" }, "192.0.2.99"), h.deps);
     await handleQuoteRequest(qr({ ...formBody, email: "pat+8@example.com" }, "192.0.2.98"), qrDeps({ counters }).deps);
-    const alertRows = h.f.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Held "));
+    const alertRows = h.f.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Held ") && !w.failed);
     assertEquals(alertRows.length, 0); // the alert for this kind already went in the first held request above, not again
     const first = qrDeps({ counters: new Map() });
     const c3 = first.f.counters;
@@ -765,7 +853,7 @@ Deno.test("quote-request: a bell the database refuses does not fail the request,
     assertStringIncludes(a.body, "https://faithandharmonyllc.com/admin/quote-requests");
     assert(c3.size > 0);
     // A held request's own bell is silent (the form's bell already is), so nothing but the alert mails.
-    const mailing = first.f.writes.filter((w) => w.table === "notifications" && w.send_email !== false);
+    const mailing = first.f.writes.filter((w) => w.table === "notifications" && w.send_email !== false && !w.failed);
     assertEquals(mailing.length, 1);
   } finally {
     Object.assign(console, quiet);

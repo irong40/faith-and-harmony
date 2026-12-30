@@ -236,7 +236,8 @@ Reply directly to this email to respond to the prospect.`;
         const slot = deps.sendText
           ? await takeRateLimitW(supabase, "quote-confirmation:recipient", replyKey, LIMITS.repliesPerRecipient, LIMITS.replyWindowSeconds)
           : null;
-        // The reply count is for mail that went out: a refused or failed reply gives it back, to the day it was taken in.
+        // The reply count is for mail that went out: a reply Resend clearly refused (it answered with an error) gives
+        // it back, to the day it was taken in. A send that threw or lost its answer keeps the count: it may have gone out.
         const giveReplyBack = async () => {
           if (!(await releaseRateLimit(supabase, "quote-confirmation:recipient", replyKey, slot?.windowStart ?? null))) {
             console.error("General confirmation: a count could not be given back");
@@ -264,8 +265,8 @@ faithandharmonyllc.com`,
               await giveReplyBack();
             }
           } catch (replyEx) {
+            // No answer: the mail may have gone out, and this send has no idempotency key. The count is kept.
             console.warn("General confirmation failed (non-fatal):", replyEx instanceof Error ? replyEx.name : "unknown");
-            await giveReplyBack();
           }
         }
       } else {
