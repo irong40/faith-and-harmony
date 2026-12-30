@@ -1,5 +1,5 @@
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { makeAuthorizer } from "../_shared/caller_auth.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -9,7 +9,6 @@ const corsHeaders = {
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SQUARE_ACCESS_TOKEN = Deno.env.get("SQUARE_ACCESS_TOKEN")!;
 const SQUARE_LOCATION_ID = Deno.env.get("SQUARE_LOCATION_ID")!;
 const SQUARE_ENV = Deno.env.get("SQUARE_ENVIRONMENT") ?? "sandbox";
@@ -28,7 +27,7 @@ function futureDateStr(daysFromNow: number): string {
   return d.toISOString().split("T")[0];
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
@@ -41,42 +40,21 @@ serve(async (req) => {
   }
 
   try {
-    // Auth guard — validate caller is authenticated admin
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: "Authorization header required" }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const token = authHeader.replace("Bearer ", "");
-    const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      global: { headers: { Authorization: `Bearer ${token}` } },
+    // Caller check: the service key (respond-to-quote triggers this when a customer accepts a quote)
+    // or a signed-in admin. Anything else, including the public key, is refused.
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
     });
-
-    const { data: { user }, error: authError } = await userClient.auth.getUser();
-    if (authError || !user) {
+    const authorize = makeAuthorizer({
+      trustedKeys: [SUPABASE_SERVICE_ROLE_KEY],
+      getUser: (jwt) => supabase.auth.getUser(jwt),
+      isAdmin: async (userId) => await supabase.rpc("has_role", { _user_id: userId, _role: "admin" }),
+    });
+    const caller = await authorize(req);
+    if (!caller.ok) {
       return new Response(
-        JSON.stringify({ error: "Invalid authentication" }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-
-    // Check admin role
-    const { data: roleData } = await supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", user.id)
-      .eq("role", "admin")
-      .maybeSingle();
-
-    if (!roleData) {
-      return new Response(
-        JSON.stringify({ error: "Admin access required" }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        JSON.stringify({ error: caller.reason ?? "unauthorized" }),
+        { status: caller.status ?? 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
