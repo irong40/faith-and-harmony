@@ -36,16 +36,51 @@ export async function takeRateLimit(
   }
 }
 
+export interface Taken {
+  result: LimitResult;
+  /** The window the call was counted in, as the database reports it. Needed to give the call back to the same window. */
+  windowStart: string | null;
+}
+
 /**
- * Give back one call counted by takeRateLimit, for work that did not happen (a mail Resend refused).
- * Returns false when the counter could not be changed; the caller logs that, it cannot do more.
+ * Like takeRateLimit, but also says which window the call was counted in, so a count given back
+ * goes to that window and no other. Needs migration 20261229230000 (take_rate_limit_w).
  */
-export async function releaseRateLimit(db: any, bucket: string, key: string, windowSeconds: number): Promise<boolean> {
+export async function takeRateLimitW(
+  db: any,
+  bucket: string,
+  key: string,
+  max: number,
+  windowSeconds: number,
+): Promise<Taken> {
   try {
-    const { error } = await db.rpc("release_rate_limit", {
+    const { data, error } = await db.rpc("take_rate_limit_w", {
       p_bucket: bucket,
       p_key: await sha256Hex(key),
+      p_max: max,
       p_window_seconds: windowSeconds,
+    });
+    if (error || !data || typeof data.allowed !== "boolean" || typeof data.window_start !== "string") {
+      return { result: "error", windowStart: null };
+    }
+    return { result: data.allowed ? "ok" : "limited", windowStart: data.window_start };
+  } catch (_e) {
+    return { result: "error", windowStart: null };
+  }
+}
+
+/**
+ * Give back one call counted by takeRateLimitW, for work that did not happen (a mail Resend refused).
+ * It goes to the window the call was counted in; if that window is gone it goes nowhere.
+ * Returns false when the counter could not be changed; the caller logs that, it cannot do more.
+ */
+export async function releaseRateLimit(db: any, bucket: string, key: string, windowStart: string | null): Promise<boolean> {
+  if (!windowStart) return false;
+  try {
+    const { error } = await db.rpc("release_rate_limit_at", {
+      p_bucket: bucket,
+      p_key: await sha256Hex(key),
+      p_window_start: windowStart,
     });
     return !error;
   } catch (_e) {
@@ -53,8 +88,8 @@ export async function releaseRateLimit(db: any, bucket: string, key: string, win
   }
 }
 
-/** First 64 bits of an IPv6 address as "xxxx:xxxx:xxxx:xxxx/64", or null if it is not IPv6. */
-function ipv6Prefix(ip: string): string | null {
+/** The eight 16-bit groups of an IPv6 address (lower case, 4 digits), or null if it is not one. */
+function ipv6Groups(ip: string): string[] | null {
   let s = ip.split("%")[0];
   if (!s.includes(":")) return null;
   // An embedded IPv4 tail (::ffff:203.0.113.5) becomes two hex groups.
@@ -77,19 +112,26 @@ function ipv6Prefix(ip: string): string | null {
     groups = head;
   }
   if (groups.length !== 8 || !groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return null;
-  return `${groups.slice(0, 4).map((g) => g.toLowerCase().padStart(4, "0")).join(":")}/64`;
+  return groups.map((g) => g.toLowerCase().padStart(4, "0"));
 }
 
-/** A network address as one limiter key. IPv6 counts by its /64 (one home or office gets a whole /64); an IPv4-mapped address counts as its IPv4. */
+/**
+ * A network address as one limiter key. IPv6 counts by its /64 (one home or office gets a whole /64).
+ * An IPv4-mapped address (::ffff:203.0.113.5, or the same written in hex, ::ffff:cb00:7105) counts as its IPv4.
+ */
 export function networkKey(raw: string): string {
   let v = raw.trim();
   const bracket = v.match(/^\[([^\]]+)\](?::\d+)?$/);
   if (bracket) v = bracket[1];
   const v4port = v.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
   if (v4port) v = v4port[1];
-  const mapped = v.match(/^(?:0{0,4}:){0,5}ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
-  if (mapped) return mapped[1];
-  return ipv6Prefix(v) ?? v.slice(0, 64);
+  const g = ipv6Groups(v);
+  if (!g) return v.slice(0, 64);
+  if (g.slice(0, 5).every((x) => x === "0000") && g[5] === "ffff") {
+    const hi = parseInt(g[6], 16), lo = parseInt(g[7], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return `${g.slice(0, 4).join(":")}/64`;
 }
 
 /** The caller's network address as the platform reports it, as a limiter key, or null. */
@@ -137,26 +179,55 @@ export async function admitSubmission(
   return out;
 }
 
-/**
- * Tell the team, at most once an hour, that mail for saved requests is being held back. The held
- * requests themselves are in the table; this is the pointer to them. Never throws, never blocks the save.
- */
-export async function alertHeld(db: any, fn: string, heldBy: "overall" | "sender", link: string): Promise<void> {
+const SITE = "https://faithandharmonyllc.com";
+
+/** What a held request is called in the alert, and where it is stored (for the count). */
+export interface HeldKind {
+  table: string;
+  one: string;
+  many: string;
+  /** Count only rows where this column equals this value (messages: sender_type = user). */
+  where?: [string, string];
+}
+
+async function countSince(db: any, table: string, seconds: number, where?: [string, string]): Promise<number | null> {
   try {
-    const got = await takeRateLimit(db, `${fn}:held-alert`, "all", 1, 3600);
-    if (got !== "ok") return;
+    let q = db.from(table).select("id", { count: "exact", head: true }).gte("created_at", new Date(Date.now() - seconds * 1000).toISOString());
+    if (where) q = q.eq(where[0], where[1]);
+    const { count, error } = await q;
+    return !error && typeof count === "number" ? count : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * Tell the team that mail for saved requests is being held back: one bell row, which the live
+ * trigger also mails, at most once an hour for each function and each kind of hold. The text is
+ * fixed; the only variable is a count of what was saved in the last hour. A failed insert gives
+ * the hour back. Never throws, never blocks the save.
+ */
+export async function alertHeld(db: any, fn: string, heldBy: "overall" | "sender", link: string, what: HeldKind): Promise<void> {
+  let slot: Taken | null = null;
+  try {
+    slot = await takeRateLimitW(db, `${fn}:held-alert:${heldBy}`, "all", 1, 3600);
+    if (slot.result === "error") console.error(`${fn}: held alert slot unreadable, no alert sent`);
+    if (slot.result !== "ok") return;
+    const n = await countSince(db, what.table, 3600, what.where);
+    const saved = n === null ? `Several ${what.many} were` : `${n} ${n === 1 ? what.one : what.many} ${n === 1 ? "was" : "were"}`;
     const { error } = await db.from("notifications").insert({
       user_email: "info@faithandharmonyllc.com",
       type: "system", // notifications_type_check only allows message|ticket-update|system|voice_order
-      title: `Requests are being held back (${fn})`,
+      title: `Held ${what.many} need an answer`,
       body: heldBy === "overall"
-        ? "The hourly mail cap was reached. New requests are still saved, but no mail goes out for them. Open the list and answer them by hand."
-        : "One inbox sent more requests than the hourly cap. They are saved, but the mail for them was held. Open the list and look.",
+        ? `The hourly mail cap was reached, so no mail goes out for new ${what.many}. ${saved} saved in the last hour. Some of the held ${what.many} may be real customers waiting for an answer. Open the list and answer them by hand: ${SITE}${link}`
+        : `One inbox went over its limit, so mail for its ${what.many} is held. ${saved} saved in the last hour. Some of the held ${what.many} may be real customers waiting for an answer. Open the list and check: ${SITE}${link}`,
       link,
-      send_email: false,
+      send_email: true,
     });
-    if (error) console.error(`${fn}: held alert not saved:`, error.code);
+    if (error) throw new Error("insert refused");
   } catch (_e) {
-    console.error(`${fn}: held alert failed`);
+    console.error(`${fn}: held alert not saved`);
+    if (slot?.result === "ok") await releaseRateLimit(db, `${fn}:held-alert:${heldBy}`, "all", slot.windowStart);
   }
 }

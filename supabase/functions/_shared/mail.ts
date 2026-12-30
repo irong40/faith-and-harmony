@@ -52,15 +52,22 @@ export function isMailableAddress(value: unknown): value is string {
 
 /**
  * The inbox an address delivers to, for COUNTING only: lower case, and anything after a "+" in the
- * local part dropped (victim+1@x.com and victim+2@x.com are one inbox). Mail still goes to the
- * address as typed.
+ * local part dropped (victim+1@x.com and victim+2@x.com are one inbox). Gmail ignores dots in the
+ * local part and treats googlemail.com as gmail.com, so v.ictim@gmail.com, victim@gmail.com and
+ * victim@googlemail.com are one inbox too. Mail still goes to the address as typed.
  */
 export function inboxKey(email: string): string {
   const v = email.trim().toLowerCase();
   const at = v.lastIndexOf("@");
   if (at < 1) return v;
-  const local = v.slice(0, at), plus = local.indexOf("+");
-  return `${plus > 0 ? local.slice(0, plus) : local}${v.slice(at)}`;
+  let local = v.slice(0, at), domain = v.slice(at + 1);
+  const plus = local.indexOf("+");
+  if (plus > 0) local = local.slice(0, plus);
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    domain = "gmail.com";
+    local = local.replaceAll(".", "");
+  }
+  return `${local}@${domain}`;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
