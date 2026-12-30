@@ -1,5 +1,6 @@
 -- UNDO for supabase/migrations/20261230140000_create_drone_job_from_quote.sql. One statement, restores the live body
--- of 2026-12-30 exactly (md5(prosrc) 143c1366f0d0c7482d7629b9395cbd67, including its CR LF line ends) with the same
+-- of 2026-12-30 exactly (md5(prosrc) 143c1366f0d0c7482d7629b9395cbd67, including its CR LF line ends, whether this
+-- file arrived with LF or CRLF: carriage returns are taken out and put back before the text is built) with the same
 -- search_path. CREATE OR REPLACE keeps the grants. Jobs already made keep the values they were given.
 do $undo$
 declare
@@ -89,10 +90,10 @@ $body$;
 begin
   select p.prosrc into v_cur from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'create_drone_job_from_quote';
   -- only undo this migration's own body (or one already undone); never overwrite a later change nobody has seen
-  if v_cur is null or md5(v_cur) not in ('b6232e5846dd81acf8c7ad9c1079ddad', '143c1366f0d0c7482d7629b9395cbd67') then
+  if v_cur is null or md5(replace(v_cur, E'\r', '')) not in ('b6232e5846dd81acf8c7ad9c1079ddad', '8751c2cd5535f41fc17c2203daba2c3b') then
     raise exception 'create_drone_job_from_quote: the live body is neither this migration''s nor the original; nothing was changed';
   end if;
   execute 'create or replace function public.create_drone_job_from_quote(p_quote_id uuid) returns uuid language plpgsql security definer set search_path to ''public'' as $f$'
-    || replace(v_lf, E'\n', E'\r\n') || '$f$';
+    || replace(replace(v_lf, E'\r', ''), E'\n', E'\r\n') || '$f$';
 end
 $undo$;

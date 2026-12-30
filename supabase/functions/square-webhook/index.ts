@@ -240,25 +240,18 @@ Deno.serve(async (req) => {
   // The job moves to paid only from an earlier status. "delivered" (or anything later) never goes back.
   const { error: moveError } = await supabase.from("drone_jobs").update({ status: "paid" }).eq("id", jobId).in("status", BEFORE_PAID).select("id");
   if (moveError) return fail(`Failed to move job ${jobId} to paid`, moveError);
-  const { data: job, error: jobError } = await supabase.from("drone_jobs").select("id, status, delivery_sent_at").eq("id", jobId).maybeSingle();
+  const { data: job, error: jobError } = await supabase.from("drone_jobs").select("id, status").eq("id", jobId).maybeSingle();
   if (jobError) return fail("Job lookup failed", jobError);
   if (!job) {
     return stuck("Paid balance: its job is gone", `Payment ${payment.id} was paid, but the job it names (${jobId}) no longer exists, so no receipt or delivery went out. Find the customer's job and send both by hand.`);
   }
-  // What the receipt may tell the customer about the files: they are going out now, went out already, or not ready.
-  // Only say what is known: "sent" only when the delivery mail is recorded (delivery_sent_at); a job closed by hand
-  // with "Mark Delivered (no email)", a cancelled or failed job, say nothing about files.
-  const files = job.status === "paid" ? "sending"
-    : DELIVERED.includes(job.status) ? (job.delivery_sent_at ? "sent" : "unsure")
-    : ["cancelled", "failed"].includes(job.status) ? "unsure" : "later";
-
   // The receipt and the delivery are independent: neither waits for, or is blocked by, the other. Each is claimed
   // first, so two notices at the same moment send one of each, and each ends by being recorded or released.
   const [receipt, delivery] = await Promise.all([
-    step(supabase, payment.id, { claimCol: "receipt_claimed_at", doneCol: "receipt_sent_at" }, "send-payment-receipt-email", { job_id: jobId, payment_id: payment.id, files }, "Receipt mail not sent", `Payment ${payment.id} (job ${jobId}) was paid, but the receipt mail was not sent. It is tried again when Square repeats the notice; if it keeps failing, check the customer's address.`, `The receipt mail for payment ${payment.id} (job ${jobId}) got no answer in time and may have gone out. Do not send it again by hand; check the customer's inbox first.`),
+    step(supabase, payment.id, { claimCol: "receipt_claimed_at", doneCol: "receipt_sent_at" }, "send-payment-receipt-email", { job_id: jobId, payment_id: payment.id }, "Receipt mail not sent", `Payment ${payment.id} (job ${jobId}) was paid, but the receipt mail was not sent. It is tried again when Square repeats the notice; if it keeps failing, check the customer's address.`, `The receipt mail for payment ${payment.id} (job ${jobId}) got no answer in time and may have gone out. Do not send it again by hand; check the customer's inbox first.`),
     job.status === "paid"
       ? step(supabase, payment.id, { claimCol: "delivery_claimed_at" }, "drone-delivery-email", { job_id: jobId }, "Delivery mail not sent", `Job ${jobId} was paid but its delivery mail was refused. Check that the job has a client with an email, and a files link. It is tried again when Square repeats the notice, so fix that first.`, `The delivery mail for job ${jobId} got no answer in time and may have gone out. Do not send it again by hand: if the job now shows Delivered, the customer has the files. The notice is repeated and the delivery is tried again only if the job is still Paid.`)
-      : DELIVERED.includes(job.status) || job.delivery_sent_at ? Promise.resolve("skipped" as const) : waiting(supabase, payment.id, jobId, job.status),
+      : DELIVERED.includes(job.status) ? Promise.resolve("skipped" as const) : waiting(supabase, payment.id, jobId, job.status),
   ]);
   // A failed or unfinished step is answered with an error so Square repeats the notice; a repeat does only what is
   // still undone. Square stops after 12 tries in all (the first and 11 repeats) over 24 hours; the alerts say what to do by hand.
@@ -289,6 +282,7 @@ async function step(db: any, paymentId: string, cols: { claimCol: string; doneCo
   if (claim === "busy") return "busy";
   let ok = false;
   let definite = false; // a refusal answered by the function, as against no answer at all
+  let keyConflict = false; // Resend said the receipt's key was used with other text: never taken as sent
   try {
     const res = await fetch(`${SUPABASE_URL}/functions/v1/${slug}`, {
       method: "POST",
@@ -298,7 +292,10 @@ async function step(db: any, paymentId: string, cols: { claimCol: string; doneCo
     });
     ok = res.ok;
     definite = !res.ok;
-    if (!res.ok) console.error(`${slug} answered ${res.status}`);
+    if (!res.ok) {
+      console.error(`${slug} answered ${res.status}`);
+      keyConflict = (await res.json().catch(() => null))?.code === "resend_key_conflict";
+    }
   } catch (e) {
     console.error(`${slug} call failed`, e instanceof Error ? e.name : "");
   }
@@ -311,6 +308,15 @@ async function step(db: any, paymentId: string, cols: { claimCol: string; doneCo
   }
   // A refusal frees the step for the next notice. No answer at all (a timeout) keeps the claim: the mail may have
   // gone, so nothing repeats it until the claim is old enough to be taken as dead.
+  if (keyConflict) {
+    // Not sent, not recorded as sent. Repeats would meet the same answer, so say it once and stop them. If the alert
+    // cannot be saved the answer stays an error and the repeat says it.
+    const link = `/admin/drone-jobs?receipt=${paymentId}`;
+    const { data: seen } = await db.from("notifications").select("id").eq("link", link).limit(1);
+    const told = (seen ?? []).length > 0 || await alertTeam(db, { title: "Receipt not sent: check Resend", body: `Resend answered that the receipt for payment ${paymentId} uses a key it has seen before with other content. The receipt is NOT recorded as sent and the customer may not have it. Check the Resend log for it; send it by hand if it is missing.`, link });
+    if (!told) await releaseMarker(db, paymentId, cols.claimCol);
+    return told ? "done" : "failed";
+  }
   if (definite) await releaseMarker(db, paymentId, cols.claimCol);
   await alertTeam(db, definite ? { title, body: text, link: "/admin/drone-jobs" } : { title: title.replace(" not sent", " may have been sent"), body: timeoutText, link: "/admin/drone-jobs" });
   return "failed";
@@ -343,7 +349,7 @@ async function waiting(db: any, paymentId: string, jobId: string, status: string
   if (again) return "done";
   const told = await alertTeam(db, {
     title: "Customer has paid and is waiting for the files",
-    body: `Payment ${paymentId} for job ${jobId} was paid, but the job is in status "${status}", so the files were not sent. When the work is ready, press "Send Delivery" in the "Send Delivery Email" card on the job's Delivery tab (it reads "Resend Delivery" if a delivery went out before), or "Send to Client" and then "Send Email" on the Delivery Review page. Both are greyed out until the job has uploaded files and its client has an email: add those first.`,
+    body: `Payment ${paymentId} for job ${jobId} was paid, but the job is in status "${status}", so the files were not sent. When the work is ready, press "Send Delivery" in the "Send Delivery Email" card on the job's Delivery tab (it reads "Resend Delivery" if a delivery went out before), or "Send to Client" and then "Send Email" on the Delivery Review page. The job page's button needs uploaded files; on Delivery Review a Drive link is enough, so use "Send to Client" there for Sortie jobs. Either needs the client to have an email.`,
     link,
   });
   if (!told) {

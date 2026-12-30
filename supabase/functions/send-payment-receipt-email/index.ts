@@ -25,18 +25,12 @@ const BRAND = {
 interface ReceiptEmailRequest {
   job_id: string;
   payment_id: string;
-  /** What the receipt may say about the files: "sending" (delivery is due now, the default), "later" (the work is not
-   *  finished), "sent" (the delivery mail is recorded as sent) or "unsure" (cancelled, failed, closed by hand, or not known). */
-  files?: "sending" | "later" | "sent" | "unsure";
 }
 
-// The two lines about the files. Never promises more than the caller says is true.
-function filesMessage(files: string | undefined): { head: string; text: string } {
-  if (files === "later") return { head: "Your files are not finished yet.", text: "We will email your download links in a separate message when they are ready." };
-  if (files === "sent") return { head: "Your deliverables have been sent.", text: "Your download links went out in a separate email." };
-  if (files === "unsure") return { head: "Thank you for your payment.", text: "We will contact you about your files." };
-  return { head: "Your deliverables are being prepared.", text: "We will email your download links in a separate message." };
-}
+// ONE text about the files for every job status, true in all of them: the receipt is made once per payment and the job
+// can be in any state when it is sent, and a retry with other text under the same Resend key is refused (409).
+const FILES_HEAD = "Thank you for your payment.";
+const FILES_TEXT = "If you have not received your files yet, we will contact you about them separately.";
 
 // payments.amount, quotes.total and quotes.deposit_amount are all dollars (numeric(10,2)), so nothing is divided.
 // (This used to divide by 100 as if they were cents, so a $500.00 payment read $5.00.)
@@ -60,7 +54,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { job_id, payment_id, files } = (await req.json()) as ReceiptEmailRequest;
+    const { job_id, payment_id } = (await req.json()) as ReceiptEmailRequest;
 
     if (!job_id || !payment_id) {
       return new Response(
@@ -144,7 +138,6 @@ Deno.serve(async (req) => {
 
     const emailSubject = "Payment Received - Sentinel Aerial Inspections";
 
-    const filesMsg = filesMessage(files);
     const emailHtml = `
 <!DOCTYPE html>
 <html>
@@ -229,10 +222,10 @@ Deno.serve(async (req) => {
         <!-- Deliverables Message -->
         <div style="background-color: #f0fdf4; border-left: 4px solid #10b981; padding: 16px; margin: 0 0 28px 0; border-radius: 0 8px 8px 0;">
           <p style="color: #166534; margin: 0; line-height: 1.6; font-size: 14px; font-weight: 600;">
-            ${filesMsg.head}
+            ${FILES_HEAD}
           </p>
           <p style="color: #166534; margin: 8px 0 0 0; line-height: 1.6; font-size: 14px;">
-            ${filesMsg.text}
+            ${FILES_TEXT}
           </p>
         </div>
 
@@ -289,23 +282,14 @@ Deno.serve(async (req) => {
     try {
       sendBody = await sendRes.json();
     } catch (_e) { /* no body */ }
-    // Resend, "Idempotency keys": 409 invalid_idempotent_request means "this idempotency key has already been used on a
-    // request that had a different payload". The key is per payment, so an earlier send of this receipt was accepted;
-    // the text differs only because the job moved on (for example to delivered) between the two tries. That is
-    // "already sent", not a refusal, and not sent again. A 409 concurrent_idempotent_requests means the first request is
-    // still in progress: that one is not known to be accepted, so it stays an error and is retried later.
-    const sendName = sendBody?.name;
-    if (sendRes.status === 409 && sendName === "invalid_idempotent_request") {
-      console.log("Payment receipt already accepted by Resend under this key");
-      return new Response(
-        JSON.stringify({ success: true, already_sent: true }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    // Resend's page says 409 invalid_idempotent_request means the key "has already been used on a request that had a
+    // different payload". It does not say that request was accepted (Resend may keep a refusal under the key), so this is
+    // never taken as sent: it is an error with its own code, and the webhook tells the team to check Resend.
+    const conflict = sendRes.status === 409 && sendBody?.name === "invalid_idempotent_request";
     if (!sendRes.ok || !sendBody?.id) {
       console.error(`Receipt email refused by Resend, status ${sendRes.status}`);
       return new Response(
-        JSON.stringify({ error: "Resend refused the receipt", code: "resend_refused" }),
+        JSON.stringify({ error: "Resend refused the receipt", code: conflict ? "resend_key_conflict" : "resend_refused" }),
         { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }

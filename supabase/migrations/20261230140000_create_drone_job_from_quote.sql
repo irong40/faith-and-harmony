@@ -26,7 +26,8 @@
 -- now marked "commercial" instead of always "residential".
 -- Grants and search_path are kept (CREATE OR REPLACE); live ACL read 2026-12-30: {postgres=X/postgres,
 -- service_role=X/postgres}, no anon, no authenticated. This file refuses to run unless the live body is the one with
--- the md5 above, or already exactly this file's body (md5 b6232e5846dd81acf8c7ad9c1079ddad).
+-- the md5 above, or already exactly this file's body (md5 b6232e5846dd81acf8c7ad9c1079ddad once line ends are made LF), whichever line ends
+-- the file arrived with.
 -- UNDO: supabase/rollbacks/20261230140000_create_drone_job_from_quote.undo.sql (restores the exact live body).
 
 do $guard$
@@ -36,8 +37,10 @@ begin
   select p.prosrc into v_src
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'public' and p.proname = 'create_drone_job_from_quote';
+  -- Compared with the carriage returns taken out, so the file may arrive with LF or CRLF line ends. The live body
+  -- (md5 143c1366..., CR LF inside) is md5 8751c2cd5535f41fc17c2203daba2c3b without them; this file's own body is b6232e5846dd81acf8c7ad9c1079ddad.
   if v_src is null
-     or (md5(v_src) <> '143c1366f0d0c7482d7629b9395cbd67' and md5(v_src) <> 'b6232e5846dd81acf8c7ad9c1079ddad') then
+     or md5(replace(v_src, E'\r', '')) not in ('8751c2cd5535f41fc17c2203daba2c3b', 'b6232e5846dd81acf8c7ad9c1079ddad') then
     raise exception 'create_drone_job_from_quote: the live body is not the one this migration was written against (md5 143c1366f0d0c7482d7629b9395cbd67); nothing was changed';
   end if;
 end

@@ -123,13 +123,15 @@ Deno.test("R2-1: four notices at the same moment: one receipt, one delivery mail
   }, (w) => { w.payments.push(pay()); w.yieldEachRequest = true; });
 });
 
-Deno.test("R2-1: a late notice after the job has moved on (delivered, processing) never moves it back and never mails delivery", async () => {
-  for (const later of ["delivered", "processing", "qa", "photos_delivered"]) {
-    await scenario(async (w, send, mails) => {
+Deno.test("R2-1: a late notice after the job has moved on never moves it back and never mails delivery; reopened work (not delivered) is told to the team once, delivered or photos_delivered is not", async () => {
+  for (const later of ["delivered", "photos_delivered", "processing", "qa", "revision", "cancelled"]) {
+    await scenario(async (w, send, mails, clock) => {
       assertEquals((await send()).status, 200);
-      w.jobs[0].status = later; // the job moved on after the first notice
+      w.jobs[0].status = later; // the job moved on (or was reopened) after the first notice
+      clock.advance(10 * 60_000); // Square's repeat comes later; the first notice's claim is old
       assertEquals((await send()).status, 200);
-      assertEquals([w.jobs[0].status, mails.delivery, mails.receipt], [later, later === "delivered" ? 1 : 1, 1], later);
+      assertEquals([w.jobs[0].status, mails.delivery, mails.receipt], [later, 1, 1], later);
+      assertEquals(waitingAlerts(w).length, ["delivered", "photos_delivered"].includes(later) ? 0 : 1, later);
     }, (w) => w.payments.push(pay()));
   }
 });
@@ -231,17 +233,15 @@ Deno.test("two payment rows carrying one Square invoice id: nothing is changed, 
 const alerts = (w: World) => w.notifications.filter((n) => n.type === "system");
 const NOT_READY = ["processing", "review_pending", "qa", "revision", "failed", "cancelled", "video_grading", "video_editing", "video_exporting"];
 
-Deno.test("R3-1: a balance paid while the job is still being worked on (nine statuses): one team alert, no delivery, the receipt says the files are not finished, and repeats do not alert again", async () => {
+Deno.test("R3-1: a balance paid while the job is still being worked on (nine statuses): one team alert, no delivery, one receipt, and repeats do not alert again", async () => {
   for (const st of NOT_READY) {
     await scenario(async (w, send, mails) => {
-      const bodies: any[] = [];
-      served.set("send-payment-receipt-email", async (req) => { mails.receipt++; bodies.push(await req.json()); return Response.json({ success: true }); });
       assertEquals((await send()).status, 200, st);
       for (let i = 0; i < 3; i++) assertEquals((await send()).status, 200, st);
       assertEquals([mails.delivery, w.jobs[0].status, alerts(w).length], [0, st, 1], st);
       const a = alerts(w)[0];
       assert(/paid and is waiting/.test(a.title) && a.body.includes(`"${st}"`) && a.body.includes(JOB) && /Send Delivery Email/.test(a.body), st + ": " + a.title + " / " + a.body);
-      assertEquals([mails.receipt, bodies[0].files], [1, ["cancelled", "failed"].includes(st) ? "unsure" : "later"], st + ": the receipt does not promise files");
+      assertEquals(mails.receipt, 1, st);
     }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; });
   }
 });
@@ -249,12 +249,10 @@ Deno.test("R3-1: a balance paid while the job is still being worked on (nine sta
 Deno.test("R3-1: no waiting alert when the files already went out (delivered, photos_delivered) or when this notice delivers them", async () => {
   for (const st of ["delivered", "photos_delivered", "complete"]) {
     await scenario(async (w, send, mails) => {
-      const bodies: any[] = [];
-      served.set("send-payment-receipt-email", async (req) => { mails.receipt++; bodies.push(await req.json()); return Response.json({ success: true }); });
       assertEquals((await send()).status, 200);
       assertEquals(alerts(w).length, 0, st);
-      assertEquals(bodies[0].files, st === "complete" ? "sending" : "sent", st);
-    }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; w.jobs[0].delivery_sent_at = "2026-12-29T10:00:00Z"; });
+      assertEquals(mails.receipt, 1, st);
+    }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; });
   }
 });
 
@@ -378,22 +376,11 @@ Deno.test("R3b-9: the receipt keeps failing on a job in work: the 'waiting' aler
   }, (w) => { w.payments.push(pay()); w.jobs[0].status = "qa"; });
 });
 
-Deno.test("R3b-4: the receipt says nothing about files for a cancelled or failed job, or one closed with 'Mark Delivered (no email)'", async () => {
-  for (const [st, sent] of [["cancelled", null], ["failed", null], ["delivered", null], ["delivered", "2026-12-29T10:00:00Z"]] as const) {
-    await scenario(async (w, send, mails) => {
-      const bodies: any[] = [];
-      served.set("send-payment-receipt-email", async (req) => { mails.receipt++; bodies.push(await req.json()); return Response.json({ success: true }); });
-      await send();
-      assertEquals(bodies[0].files, sent ? "sent" : "unsure", `${st} ${sent}`);
-    }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; w.jobs[0].delivery_sent_at = sent; });
-  }
-});
-
-Deno.test("R3b-5: the waiting alert names the buttons as the screens show them, and what to do when they are greyed out", async () => {
+Deno.test("R3b-5: the waiting alert names the buttons as the screens show them, and what to do when the job has only a Drive link", async () => {
   await scenario(async (w, send) => {
     await send();
     const b = waitingAlerts(w)[0].body;
-    for (const t of ['"Send Delivery"', '"Send Delivery Email"', "Delivery tab", '"Send to Client"', '"Send Email"', "Delivery Review", "greyed out", "uploaded files", "client has an email"]) assert(b.includes(t), t);
+    for (const t of ['"Send Delivery"', '"Send Delivery Email"', "Delivery tab", '"Send to Client"', '"Send Email"', "Delivery Review", "Drive link is enough", "Sortie", "client to have an email"]) assert(b.includes(t), t);
   }, (w) => { w.payments.push(pay()); w.jobs[0].status = "processing"; });
 });
 
@@ -405,4 +392,57 @@ Deno.test("R3b-2: the saved-alert check itself cannot be read: the answer is an 
     assertEquals((await send()).status, 200);
     assertEquals(waitingAlerts(w).length, 1);
   }, (w) => { w.payments.push(pay()); w.jobs[0].status = "processing"; w.fault({ times: 99, match: (r) => r.method === "GET" && r.path.endsWith("/notifications") }); });
+});
+
+Deno.test("R4-3: a job reopened after a delivery (a delivery is on record) and then paid: the team is told, not left with an answer of 200 and nothing said", async () => {
+  await scenario(async (w, send, mails) => {
+    const r = await send();
+    assertEquals([r.status, mails.delivery, waitingAlerts(w).length], [200, 0, 1]);
+  }, (w) => { w.payments.push(pay()); w.jobs[0].status = "revision"; w.jobs[0].delivery_sent_at = "2026-12-29T10:00:00Z"; });
+});
+
+Deno.test("R4-2: Resend answers that the receipt's key was used with other content (409): the receipt is NOT recorded as sent, the team is told once to check Resend, and the repeats do not alert again", async () => {
+  await scenario(async (w, send, mails, clock) => {
+    served.set("send-payment-receipt-email", () => { mails.receipt++; return Promise.resolve(Response.json({ error: "x", code: "resend_key_conflict" }, { status: 502 })); });
+    assertEquals((await send()).status, 200);
+    assertEquals(w.payments[0].receipt_sent_at, null, "never recorded as sent");
+    assertEquals(alerts(w).filter((a) => /check Resend/.test(a.title)).length, 1);
+    assert(!/sent by Resend|was sent/.test(alerts(w)[0].body));
+    assertEquals((await send()).status, 500, "the receipt step is still held by the first run");
+    clock.advance(6 * 60_000);
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).filter((a) => /check Resend/.test(a.title)).length, 1, "once, even when the receipt is tried again");
+    assertEquals([mails.delivery, w.payments[0].receipt_sent_at], [1, null]);
+  }, (w) => w.payments.push(pay()));
+});
+
+Deno.test("R4-2: that alert cannot be saved: the answer is an error, the claim is released, and the repeat says it", async () => {
+  await scenario(async (w, send) => {
+    served.set("send-payment-receipt-email", () => Promise.resolve(Response.json({ error: "x", code: "resend_key_conflict" }, { status: 502 })));
+    assertEquals((await send()).status, 500);
+    w.faults.length = 0;
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).filter((a) => /check Resend/.test(a.title)).length, 1);
+    assertEquals(w.payments[0].receipt_sent_at, null);
+  }, (w) => { w.payments.push(pay()); w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") }); });
+});
+
+Deno.test("R4-7: the claim on the waiting alert cannot be taken: the answer is an error, never 200", async () => {
+  await scenario(async (w, send) => {
+    assertEquals((await send()).status, 500);
+    assertEquals(waitingAlerts(w).length, 0);
+    w.faults.length = 0;
+    assertEquals((await send()).status, 200);
+    assertEquals(waitingAlerts(w).length, 1);
+  }, (w) => { w.payments.push(pay()); w.jobs[0].status = "qa"; w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "delivery_claimed_at" in r.body }); });
+});
+
+Deno.test("R4-7: another run saves the waiting alert between this run's first look and its claim: the second look finds it, so there is still one alert", async () => {
+  await scenario(async (w, send) => {
+    assertEquals((await send()).status, 200);
+    assertEquals(waitingAlerts(w).length, 1);
+  }, (w) => {
+    w.payments.push(pay()); w.jobs[0].status = "qa"; let done = false;
+    w.fault({ times: Infinity, match: (r) => { if (!done && r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "delivery_claimed_at" in r.body) { done = true; w.notifications.push({ type: "system", title: "Customer has paid and is waiting for the files", link: "/admin/drone-jobs?waiting=pay-1" }); } return false; } });
+  });
 });
