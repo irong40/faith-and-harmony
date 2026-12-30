@@ -610,6 +610,9 @@ Deno.test("message-api submit-message: when everyone together hits the cap, mess
   assertEquals(m.writes.filter((w) => w.table === "messages").length, MSG.overall + 41);
   assertEquals(notified.length, MSG.overall); // the mail stops at the cap
   assertEquals(heldAlerts(m).length, 1);
+  assertStringIncludes(heldAlerts(m)[0].body, "The hourly mail cap was reached");
+  assertStringIncludes(heldAlerts(m)[0].body, "may be real customers"); // the overall alert says it too
+  assertStringIncludes(heldAlerts(m)[0].body, "https://faithandharmonyllc.com/admin/messages");
   assertEquals(msgBells(m).length, MSG.overall); // no per-message bell once held by the overall cap
   assert(logs.some((l) => l.includes("held (overall cap)")));
   assertFalse(logs.join("\n").includes("example.com")); // the log line names no person
@@ -750,9 +753,12 @@ Deno.test("held alert: it never throws and never blocks the save, whatever fails
   const quiet = console.error;
   console.error = () => {};
   try {
-    await alertHeld(msgDb({}, { limiterThrows: true }).db, ...args); // the counter call throws
-    await alertHeld(msgDb({}, { limiterBroken: true }).db, ...args);
-    await alertHeld(msgDb({}, { noWindowFunctions: true }).db, ...args); // the new migration is not applied
+    // The slot counter cannot be read: no alert is written (an unreadable counter must not turn into a mail every request).
+    for (const o of [{ limiterThrows: true }, { noWindowFunctions: true }, { brokenBucket: "held-alert" }]) {
+      const broken = msgDb({}, o);
+      await alertHeld(broken.db, ...args);
+      assertEquals(heldAlerts(broken).length, 0, JSON.stringify(o));
+    }
     const noFrom = msgDb();
     noFrom.db.from = () => {
       throw new Error("db down");
@@ -813,6 +819,8 @@ Deno.test("networkKey: an IPv4-mapped address written in hex counts as its IPv4,
   assertEquals(networkKey("::ffff:1:2"), "1.0.2.0".replace("1.0.2.0", "0.1.0.2")); // groups 0001 0002 -> 0.1.0.2
   // Not mapped: stays a /64 and does not collapse onto an IPv4.
   assertEquals(networkKey("::fffe:cb00:7105"), "0000:0000:0000:0000/64");
+  assertEquals(networkKey("::1:ffff:cb00:7105"), "0000:0000:0000:0000/64"); // the fifth group is not zero: not a mapped address
+  assertEquals(networkKey("0:0:0:1::ffff:cb00:7105"), "0000:0000:0000:0001/64");
   assertEquals(networkKey("2001:db8::ffff:cb00:7105"), "2001:0db8:0000:0000/64");
   assertEquals(networkKey("64:ff9b::cb00:7105"), "0064:ff9b:0000:0000/64");
   assertEquals(networkKey("::ffff:cb00:7105:1"), "0000:0000:0000:0000/64"); // 8 groups, ffff is the 5th: not a mapped address
