@@ -41,46 +41,60 @@ export function sameKey(a: string, b: string): boolean {
 }
 
 const MAX_TOKEN = 4096;
+const SECRET_PREFIX = "sb_secret_";
+const PUBLISHABLE_PREFIX = "sb_publishable_";
+
+/**
+ * The server runtime's registered secret keys: SUPABASE_SECRET_KEYS is a JSON object of
+ * key name to `sb_secret_...` value. Only string values that start with `sb_secret_`,
+ * carry something after it and have no surrounding whitespace are kept. A missing,
+ * empty or malformed variable gives []. Same rule as parseRuntimeSecretKeys in
+ * inspection-review (kept local: that file is not in this function's bundle).
+ */
+export function parseSecretKeys(value: string | null | undefined): string[] {
+  try {
+    const keys: unknown = JSON.parse(value ?? "");
+    if (!keys || typeof keys !== "object" || Array.isArray(keys)) return [];
+    return Object.values(keys).filter((key): key is string =>
+      typeof key === "string" && key.startsWith(SECRET_PREFIX) &&
+      key.length > SECRET_PREFIX.length && key.trim() === key
+    );
+  } catch (_e) {
+    return [];
+  }
+}
 
 /**
  * process-drip mails clients and signs as the owner, so only a service-level key may
  * start it. Not a signed-in admin (unlike makeAuthorizer): n8n is the one caller.
  *
- * SUPABASE_SERVICE_ROLE_KEY inside a function can be the legacy JWT while n8n sends the
- * newer `sb_secret_` key, and the two strings differ. So a token that is not equal to a
- * trusted key is tried against the project's own Auth admin API (`probe`), which only a
- * service-level key of either form can pass. The anon key, a signed-in user's token and
- * garbage all fail it. The probe makes no change and runs before any database read or mail.
+ * The caller is accepted when a key it presents equals, in constant time, the
+ * SUPABASE_SERVICE_ROLE_KEY value or any value in SUPABASE_SECRET_KEYS. It may present
+ * it as the Authorization bearer (what n8n sends today) or in the apikey header (what
+ * Supabase's guide recommends). No network call. An empty key is never trusted or
+ * accepted, a `sb_publishable_` value is never trusted, and a missing or malformed
+ * variable only means fewer trusted keys (refuse), never an error or an admit.
  */
 export function makeDripAuthorizer(opts: {
-  trustedKeys: Array<string | undefined | null>;
-  probe: (token: string) => Promise<boolean>;
+  serviceKey: string | undefined | null;
+  secretKeys: string[] | undefined | null;
 }): Authorize {
-  const keys = opts.trustedKeys.filter((k): k is string => typeof k === "string" && k.length > 0);
+  const trusted = [opts.serviceKey, ...(Array.isArray(opts.secretKeys) ? opts.secretKeys : [])]
+    .filter((k): k is string =>
+      typeof k === "string" && k.length > 0 && k.trim() === k && !k.startsWith(PUBLISHABLE_PREFIX)
+    );
   return async (req: Request) => {
-    const header = req.headers.get("Authorization") ?? "";
-    const match = header.trim().match(/^Bearer\s+(.+)$/i);
-    if (!match) return { ok: false, status: 401, reason: "missing bearer token" };
-    const token = match[1].trim();
-    if (token.length > MAX_TOKEN) return { ok: false, status: 401, reason: "invalid token" };
-    if (keys.some((k) => sameKey(token, k))) return { ok: true, caller: "pipeline" };
-    try {
-      if (await opts.probe(token)) return { ok: true, caller: "pipeline" };
-    } catch (_e) {
-      return { ok: false, status: 401, reason: "token check failed" };
+    const presented: string[] = [];
+    const bearer = (req.headers.get("Authorization") ?? "").trim().match(/^Bearer\s+(.+)$/i);
+    if (bearer) presented.push(bearer[1].trim());
+    const apikey = (req.headers.get("apikey") ?? "").trim();
+    if (apikey) presented.push(apikey);
+    if (presented.length === 0) return { ok: false, status: 401, reason: "missing key" };
+    let ok = false;
+    for (const token of presented) {
+      if (token.length === 0 || token.length > MAX_TOKEN) continue;
+      for (const key of trusted) if (sameKey(token, key)) ok = true;
     }
-    return { ok: false, status: 401, reason: "invalid token" };
-  };
-}
-
-/** The probe used in production: GET the Auth admin user list (one row) with the presented key. */
-export function authAdminProbe(supabaseUrl: string, fetcher: typeof fetch = fetch) {
-  return async (token: string): Promise<boolean> => {
-    const res = await fetcher(`${supabaseUrl}/auth/v1/admin/users?page=1&per_page=1`, {
-      method: "GET",
-      headers: { apikey: token, Authorization: `Bearer ${token}` },
-    });
-    await res.body?.cancel();
-    return res.status === 200;
+    return ok ? { ok: true, caller: "pipeline" } : { ok: false, status: 401, reason: "invalid key" };
   };
 }

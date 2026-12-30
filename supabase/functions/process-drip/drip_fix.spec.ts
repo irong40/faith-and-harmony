@@ -4,7 +4,7 @@
 import { assert, assertEquals, assertFalse, assertStringIncludes } from 'https://deno.land/std@0.190.0/testing/asserts.ts';
 import { handleDrip } from './handler.ts';
 import type { DripDeps, OutgoingMail, SendResult } from './handler.ts';
-import { authAdminProbe, BAD_RECIPIENT_REASON, isSingleAddress, makeDripAuthorizer, sameKey } from './guards.ts';
+import { BAD_RECIPIENT_REASON, isSingleAddress, makeDripAuthorizer, parseSecretKeys, sameKey } from './guards.ts';
 import { esc, getTemplate, subjectLine } from './templates.ts';
 import type { BrandConfig, TemplateContext } from './templates.ts';
 import { getTemplate as liveGetTemplate } from './fixtures_live_v17_templates.ts';
@@ -96,7 +96,7 @@ function setup(rows: Row[], opts: { skipFails?: boolean; sendNull?: boolean; sen
     db,
     authorize: async (req) => {
       authCalls++;
-      return makeDripAuthorizer({ trustedKeys: [SERVICE_KEY], probe: async () => false })(req);
+      return makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [] })(req);
     },
     send: opts.sendNull ? null : async (m): Promise<SendResult> => {
       sent.push(m);
@@ -168,52 +168,113 @@ Deno.test('the key in the Basic scheme or without Bearer is refused', async () =
   assert(touchedNothing(t.ops));
 });
 
-Deno.test('authorizer: a different key form passes only when the Auth probe accepts it', async () => {
-  const seen: string[] = [];
-  const authorize = makeDripAuthorizer({
-    trustedKeys: ['legacy.jwt.form'],
-    probe: async (token) => { seen.push(token); return token === 'sb_secret_good'; },
-  });
-  const mk = (t: string) => new Request('https://x.test/', { method: 'POST', headers: { Authorization: `Bearer ${t}` } });
-  assertEquals((await authorize(mk('sb_secret_good'))).ok, true);
-  assertEquals((await authorize(mk('sb_secret_bad'))).status, 401);
-  assertEquals((await authorize(mk('legacy.jwt.form'))).ok, true);
-  assertEquals(seen, ['sb_secret_good', 'sb_secret_bad']); // the exact match never needs the probe
+const SB_KEY = 'sb_secret_TESTKEYONE0123456789';
+const SB_KEY2 = 'sb_secret_TESTKEYTWO0123456789';
+const PUBLISHABLE = 'sb_publishable_TESTONLY0123456789';
+const mkReq = (h: Record<string, string>) => new Request('https://x.test/', { method: 'POST', headers: h });
+const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
+
+Deno.test('authorizer: the service key and every SUPABASE_SECRET_KEYS value pass, as bearer or as apikey', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY, SB_KEY2] });
+  for (const key of [SERVICE_KEY, SB_KEY, SB_KEY2]) {
+    assertEquals((await authorize(mkReq(bearer(key)))).ok, true, `bearer ${key.slice(0, 11)}`);
+    assertEquals((await authorize(mkReq({ apikey: key }))).ok, true, `apikey ${key.slice(0, 11)}`);
+  }
 });
 
-Deno.test('authorizer: a probe that throws refuses (fails closed)', async () => {
-  const authorize = makeDripAuthorizer({ trustedKeys: ['k'], probe: async () => { throw new Error('network'); } });
-  const res = await authorize(new Request('https://x.test/', { headers: { Authorization: 'Bearer other' } }));
-  assertEquals(res.ok, false);
-  assertEquals(res.status, 401);
+Deno.test('authorizer: n8n today (bearer sb_secret_, no apikey) passes when that value is registered', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: undefined, secretKeys: [SB_KEY] });
+  assertEquals((await authorize(mkReq(bearer(SB_KEY)))).ok, true);
 });
 
-Deno.test('authorizer: an oversize token is refused without calling the probe', async () => {
+Deno.test('authorizer: a wrong key in one header does not block a right key in the other', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+  assertEquals((await authorize(mkReq({ ...bearer('eyJanon.public.key'), apikey: SB_KEY }))).ok, true);
+  assertEquals((await authorize(mkReq({ ...bearer(SB_KEY), apikey: 'junk' }))).ok, true);
+});
+
+Deno.test('authorizer: anon, user, wrong, prefix and extended keys are refused with 401', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+  for (const bad of ['eyJanon.public.key', 'not-a-key', SB_KEY.slice(0, 15), `${SB_KEY}x`, SB_KEY.replace('T', 't'), PUBLISHABLE, SERVICE_KEY.slice(1)]) {
+    const r = await authorize(mkReq(bearer(bad)));
+    assertEquals(r.ok, false, bad);
+    assertEquals(r.status, 401);
+    assertEquals((await authorize(mkReq({ apikey: bad }))).ok, false, `apikey ${bad}`);
+  }
+});
+
+Deno.test('authorizer: no key, an empty key, Basic scheme and an oversize key are refused', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+  for (const h of [{} as Record<string, string>, { Authorization: 'Bearer ' }, { Authorization: 'Bearer' }, { apikey: '' }, { apikey: '   ' },
+    { Authorization: `Basic ${SERVICE_KEY}` }, bearer('a'.repeat(5000))]) {
+    assertEquals((await authorize(mkReq(h))).ok, false, JSON.stringify(h).slice(0, 40));
+  }
+});
+
+Deno.test('authorizer: an empty or missing trusted key never admits an empty or missing presented key', async () => {
+  for (const cfg of [{ serviceKey: '', secretKeys: [''] }, { serviceKey: undefined, secretKeys: [] }, { serviceKey: null, secretKeys: null }, { serviceKey: '', secretKeys: undefined }]) {
+    const authorize = makeDripAuthorizer(cfg);
+    for (const h of [{} as Record<string, string>, { Authorization: 'Bearer ' }, { apikey: '' }, bearer('x'), { apikey: 'x' }]) {
+      assertEquals((await authorize(mkReq(h))).ok, false, JSON.stringify(cfg));
+    }
+  }
+});
+
+Deno.test('authorizer: a publishable key is never trusted, even if it lands in the service key variable', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: PUBLISHABLE, secretKeys: [PUBLISHABLE] });
+  assertEquals((await authorize(mkReq(bearer(PUBLISHABLE)))).ok, false);
+  assertEquals((await authorize(mkReq({ apikey: PUBLISHABLE }))).ok, false);
+});
+
+Deno.test('authorizer: a key with surrounding whitespace in the variable is not trusted', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: ` ${SERVICE_KEY}`, secretKeys: [` ${SB_KEY}`] });
+  assertEquals((await authorize(mkReq(bearer(SERVICE_KEY)))).ok, false);
+  assertEquals((await authorize(mkReq(bearer(SB_KEY)))).ok, false);
+});
+
+Deno.test('authorizer: the legacy key can be gone, and the secret keys still work', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: undefined, secretKeys: [SB_KEY] });
+  assertEquals((await authorize(mkReq(bearer(SB_KEY)))).ok, true);
+  assertEquals((await authorize(mkReq(bearer(SERVICE_KEY)))).ok, false);
+});
+
+Deno.test('authorizer: it makes no network call', async () => {
+  const real = globalThis.fetch;
   let calls = 0;
-  const authorize = makeDripAuthorizer({ trustedKeys: ['k'], probe: async () => { calls++; return true; } });
-  const res = await authorize(new Request('https://x.test/', { headers: { Authorization: `Bearer ${'a'.repeat(5000)}` } }));
-  assertEquals(res.ok, false);
+  globalThis.fetch = (() => { calls++; return Promise.reject(new Error('no network')); }) as typeof fetch;
+  try {
+    const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+    await authorize(mkReq(bearer('other')));
+    await authorize(mkReq(bearer(SB_KEY)));
+  } finally {
+    globalThis.fetch = real;
+  }
   assertEquals(calls, 0);
 });
 
-Deno.test('authorizer: no trusted key configured and no probe success refuses everything', async () => {
-  const authorize = makeDripAuthorizer({ trustedKeys: [undefined, '', null], probe: async () => false });
-  const res = await authorize(new Request('https://x.test/', { headers: { Authorization: 'Bearer ' } }));
-  assertEquals(res.ok, false);
+Deno.test('parseSecretKeys keeps only sb_secret_ string values and never throws', () => {
+  assertEquals(parseSecretKeys(JSON.stringify({ a: SB_KEY, b: PUBLISHABLE, c: 'sb_secret_', d: 5, e: ` ${SB_KEY2}`, f: null, g: SB_KEY2, h: `${SB_KEY} ` })), [SB_KEY, SB_KEY2]);
+  assertEquals(parseSecretKeys(JSON.stringify([SB_KEY, SB_KEY2])), []);
+  for (const bad of ['not json', '', '[]', 'null', '5', '"sb_secret_abc"', '{"a":', undefined, null, '{}']) {
+    assertEquals(parseSecretKeys(bad as string), [], String(bad));
+  }
 });
 
-Deno.test('Auth probe: sends the presented key as apikey and bearer, true only on 200', async () => {
-  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
-  const mkFetch = (status: number): typeof fetch => async (url, init) => {
-    calls.push({ url: String(url), headers: ((init as { headers?: Record<string, string> } | undefined)?.headers ?? {}) });
-    return new Response('{}', { status });
-  };
-  assertEquals(await authAdminProbe('https://p.example.test', mkFetch(200))('sb_secret_x'), true);
-  assertEquals(await authAdminProbe('https://p.example.test', mkFetch(401))('sb_secret_x'), false);
-  assertEquals(await authAdminProbe('https://p.example.test', mkFetch(403))('jwt'), false);
-  assertStringIncludes(calls[0].url, 'https://p.example.test/auth/v1/admin/users');
-  assertEquals(calls[0].headers.apikey, 'sb_secret_x');
-  assertEquals(calls[0].headers.Authorization, 'Bearer sb_secret_x');
+Deno.test('a malformed SUPABASE_SECRET_KEYS leaves only the service key trusted', async () => {
+  const authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: parseSecretKeys('{not json') });
+  assertEquals((await authorize(mkReq(bearer(SERVICE_KEY)))).ok, true);
+  assertEquals((await authorize(mkReq(bearer(SB_KEY)))).ok, false);
+});
+
+Deno.test('handler: a registered sb_secret_ key as bearer starts the run; the public key does not', async () => {
+  const t = setup([dueRow()]);
+  t.deps.authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+  assertEquals((await handleDrip(post(SB_KEY), t.deps)).status, 200);
+  assertEquals(t.sent.length, 1);
+  const t2 = setup([dueRow()]);
+  t2.deps.authorize = makeDripAuthorizer({ serviceKey: SERVICE_KEY, secretKeys: [SB_KEY] });
+  assertEquals((await handleDrip(post(PUBLISHABLE), t2.deps)).status, 401);
+  assert(touchedNothing(t2.ops));
 });
 
 Deno.test('a GET with the service key is refused with 405 before any read', async () => {

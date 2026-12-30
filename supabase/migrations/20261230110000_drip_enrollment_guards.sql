@@ -16,7 +16,11 @@
 --     admin role does not enrol; (2) a recipient that is not exactly one address does not
 --     enrol (log line carries the job id, not the address). Everything else is the live body.
 --   on_drone_job_delivered():  a test job, or a job whose pilot_id has neither role, creates
---     no payment rows. Everything else is the live body.
+--     no payment rows; and both payment inserts end ON CONFLICT DO NOTHING (no conflict target).
+--     Everything else is the live body. The SAME function text is used by
+--     20261230120000_payments_one_row_per_type.sql on fix/deposit-invoice-20261229 (one body, so
+--     whichever migration runs second leaves the same function, not an older one). The text is
+--     saved as evidence/2026-12-29-process-drip-fix/on_drone_job_delivered-combined.sql.
 --   A job with no pilot_id is left alone in both (an admin may deliver it).
 -- Checked against live 2026-12-29 (read only): all 7 jobs with delivery_status sent or
 -- delivery_confirmed belong to a pilot-role account and none is a test, so no real
@@ -353,7 +357,12 @@ DECLARE
   v_customer_email TEXT;
   v_existing UUID;
 BEGIN
-  -- Only fire on transition TO delivered
+  -- Only fire on transition TO delivered.
+  -- Changed from live (2026-12-30): (1) test-job and no-pilot-role guards below; (2) both payment inserts
+  -- end ON CONFLICT DO NOTHING with no conflict target, so a row that already exists (made by
+  -- create-balance-invoice) never fails the insert and never rolls back the job's move to delivered,
+  -- whether or not the unique index payments_one_row_per_quote_and_type exists yet.
+  -- This exact function text is shared with the deposit-invoice branch's migration.
   IF NEW.status = 'delivered' AND OLD.status != 'delivered' THEN
 
     -- NEW: no payment rows for a test job, or for a job owned by an account that
@@ -423,7 +432,8 @@ BEGIN
       COALESCE(v_quote.deposit_amount, v_quote.total * 0.25),
       COALESCE(v_customer_email, 'unknown@pending.com'),
       now()
-    );
+    )
+    ON CONFLICT DO NOTHING;
 
     -- Also create the balance payment (Net 15)
     INSERT INTO payments (
@@ -442,7 +452,8 @@ BEGIN
       COALESCE(v_customer_email, 'unknown@pending.com'),
       now() + interval '15 days',
       now()
-    );
+    )
+    ON CONFLICT DO NOTHING;
 
     RAISE LOG '[auto-trigger] Job % delivered → deposit + balance payments created for quote %', NEW.id, NEW.quote_id;
   END IF;
