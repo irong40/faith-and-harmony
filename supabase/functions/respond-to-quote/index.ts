@@ -1,6 +1,5 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { triggerDepositInvoice } from "./deposit.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -125,7 +124,17 @@ serve(async (req) => {
       }
 
       // Trigger deposit invoice creation
-      void triggerDepositInvoice(fetch, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, quote.id);
+      const depositUrl = `${SUPABASE_URL}/functions/v1/create-deposit-invoice`;
+      fetch(depositUrl, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ quote_id: quote.id }),
+      }).catch((err) => {
+        console.error("Failed to trigger deposit invoice creation:", err);
+      });
     }
 
     console.log(`Quote ${quote.id} ${action}ed via token`);
