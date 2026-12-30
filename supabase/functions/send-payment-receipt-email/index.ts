@@ -25,16 +25,17 @@ const BRAND = {
 interface ReceiptEmailRequest {
   job_id: string;
   payment_id: string;
-  /** What the receipt may say about the files: "sending" (the delivery mail is going out now, the default),
-   *  "later" (the work is not finished, the team sends the files when it is) or "sent" (they went out already). */
-  files?: "sending" | "later" | "sent";
+  /** What the receipt may say about the files: "sending" (delivery is due now, the default), "later" (the work is not
+   *  finished), "sent" (the delivery mail is recorded as sent) or "unsure" (cancelled, failed, closed by hand, or not known). */
+  files?: "sending" | "later" | "sent" | "unsure";
 }
 
 // The two lines about the files. Never promises more than the caller says is true.
 function filesMessage(files: string | undefined): { head: string; text: string } {
   if (files === "later") return { head: "Your files are not finished yet.", text: "We will email your download links in a separate message when they are ready." };
   if (files === "sent") return { head: "Your deliverables have been sent.", text: "Your download links went out in a separate email." };
-  return { head: "Your deliverables are being prepared.", text: "We are sending your download links in a separate email." };
+  if (files === "unsure") return { head: "Thank you for your payment.", text: "We will contact you about your files." };
+  return { head: "Your deliverables are being prepared.", text: "We will email your download links in a separate message." };
 }
 
 // payments.amount, quotes.total and quotes.deposit_amount are all dollars (numeric(10,2)), so nothing is divided.
@@ -284,10 +285,23 @@ Deno.serve(async (req) => {
         html: emailHtml,
       }),
     });
-    let sendBody: { id?: string } | null = null;
+    let sendBody: { id?: string; name?: string } | null = null;
     try {
       sendBody = await sendRes.json();
     } catch (_e) { /* no body */ }
+    // Resend, "Idempotency keys": 409 invalid_idempotent_request means "this idempotency key has already been used on a
+    // request that had a different payload". The key is per payment, so an earlier send of this receipt was accepted;
+    // the text differs only because the job moved on (for example to delivered) between the two tries. That is
+    // "already sent", not a refusal, and not sent again. A 409 concurrent_idempotent_requests means the first request is
+    // still in progress: that one is not known to be accepted, so it stays an error and is retried later.
+    const sendName = sendBody?.name;
+    if (sendRes.status === 409 && sendName === "invalid_idempotent_request") {
+      console.log("Payment receipt already accepted by Resend under this key");
+      return new Response(
+        JSON.stringify({ success: true, already_sent: true }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
     if (!sendRes.ok || !sendBody?.id) {
       console.error(`Receipt email refused by Resend, status ${sendRes.status}`);
       return new Response(

@@ -79,7 +79,26 @@ async function receiptFiles(files?: string) {
 Deno.test({ name: "R3-1: the receipt says only what is true about the files: not finished (later), being sent (default), already sent", sanitizeOps: false, sanitizeResources: false, fn: async () => {
   const later = await receiptFiles("later"), sending = await receiptFiles(), sent = await receiptFiles("sent");
   assert(later.includes("not finished yet") && later.includes("when they are ready") && !later.includes("being prepared"));
-  assert(sending.includes("We are sending your download links") && !sending.includes("not finished"));
+  assert(sending.includes("We will email your download links in a separate message.") && !sending.includes("not finished") && !sending.includes("We are sending"));
   assert(sent.includes("went out in a separate email") && !sent.includes("not finished"));
   assertFalse([later, sending, sent].some((h) => h.includes("once your files are ready for review")));
+} });
+
+async function receiptResend(resend: { status: number; body: unknown }) {
+  return await receipt({ amount: 500 }, { total: 625, deposit_amount: 125 }, resend);
+}
+
+Deno.test({ name: "R3b-3: Resend says 409 invalid_idempotent_request (same key, different text: the first send was accepted): answered as already sent, 200, no second mail", sanitizeOps: false, sanitizeResources: false, fn: async () => {
+  const r = await receiptResend({ status: 409, body: { name: "invalid_idempotent_request", message: "This idempotency key has already been used on a request that had a different payload." } });
+  assertEquals(r.status, 200);
+} });
+
+Deno.test({ name: "R3b-3: Resend says 409 concurrent_idempotent_requests (the first send is still in progress, not known to be accepted): still an error, retried later", sanitizeOps: false, sanitizeResources: false, fn: async () => {
+  const r = await receiptResend({ status: 409, body: { name: "concurrent_idempotent_requests", message: "in progress" } });
+  assertEquals(r.status, 502);
+} });
+
+Deno.test({ name: "R3b-4: the 'unsure' receipt promises nothing about files", sanitizeOps: false, sanitizeResources: false, fn: async () => {
+  const h = await receiptFiles("unsure");
+  assert(h.includes("We will contact you about your files.") && !h.includes("download links"));
 } });

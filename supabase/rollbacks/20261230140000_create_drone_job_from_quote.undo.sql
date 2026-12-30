@@ -3,6 +3,7 @@
 -- search_path. CREATE OR REPLACE keeps the grants. Jobs already made keep the values they were given.
 do $undo$
 declare
+  v_cur text;
   v_lf text := $body$
 DECLARE
   v_quote RECORD;
@@ -86,6 +87,11 @@ BEGIN
 END;
 $body$;
 begin
+  select p.prosrc into v_cur from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'create_drone_job_from_quote';
+  -- only undo this migration's own body (or one already undone); never overwrite a later change nobody has seen
+  if v_cur is null or md5(v_cur) not in ('b6232e5846dd81acf8c7ad9c1079ddad', '143c1366f0d0c7482d7629b9395cbd67') then
+    raise exception 'create_drone_job_from_quote: the live body is neither this migration''s nor the original; nothing was changed';
+  end if;
   execute 'create or replace function public.create_drone_job_from_quote(p_quote_id uuid) returns uuid language plpgsql security definer set search_path to ''public'' as $f$'
     || replace(v_lf, E'\n', E'\r\n') || '$f$';
 end

@@ -13,12 +13,20 @@
 -- processing_templates row EXCEPT thermal_inspection, which is inactive live, so it matches nothing: the template
 -- stays empty and the job note says "NONE MATCHED ... pick one before processing". An unmatched job type is never guessed.
 --
--- Differences from July: the client is looked up through the converted lead first, customer_id is still written (the
--- customer portal and invoice-payment-claim read it), the note names the client link, and this file refuses to run
--- unless the live body is the one with the md5 above (or already this one).
+-- Differences from July: the client is chosen by the EMAIL ON THE REQUEST (the quote, invoice and receipt go there, so
+-- the files must too): the lead-linked client is used only if its email is the same or the request has none, else the
+-- client with that email, else a new one; a passed-over linked client is named in the job's note (no address written).
+-- A request with no email gets no old customers row (customers.email is NOT NULL live; the old call undid the accept).
+-- customer_id is still written when there is an email (the customer portal and invoice-payment-claim read it).
 -- Several clients with one email: the earliest created is used, always the same one (log line written). An existing
--- client is never changed. Grants and search_path are kept (CREATE OR REPLACE); live ACL read 2026-12-30:
--- {postgres=X/postgres, service_role=X/postgres}, no anon, no authenticated.
+-- client is never changed. Known limit: job_price is whole dollars (round), so $225.50 is 226 and a quote under
+-- $0.50 is 0, which the system reads as a free job; invoices use the quote, not this column.
+-- Effects Adam should know: a delivered quote job now has a client, so the customer enters the after-delivery
+-- follow-up mails; the assigned pilot can read that client's row; roof, survey, construction and similar job types are
+-- now marked "commercial" instead of always "residential".
+-- Grants and search_path are kept (CREATE OR REPLACE); live ACL read 2026-12-30: {postgres=X/postgres,
+-- service_role=X/postgres}, no anon, no authenticated. This file refuses to run unless the live body is the one with
+-- the md5 above, or already exactly this file's body (md5 b6232e5846dd81acf8c7ad9c1079ddad).
 -- UNDO: supabase/rollbacks/20261230140000_create_drone_job_from_quote.undo.sql (restores the exact live body).
 
 do $guard$
@@ -29,7 +37,7 @@ begin
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'public' and p.proname = 'create_drone_job_from_quote';
   if v_src is null
-     or (md5(v_src) <> '143c1366f0d0c7482d7629b9395cbd67' and v_src not like '%Auto-created from accepted quote (client linked)%') then
+     or (md5(v_src) <> '143c1366f0d0c7482d7629b9395cbd67' and md5(v_src) <> 'b6232e5846dd81acf8c7ad9c1079ddad') then
     raise exception 'create_drone_job_from_quote: the live body is not the one this migration was written against (md5 143c1366f0d0c7482d7629b9395cbd67); nothing was changed';
   end if;
 end
@@ -46,6 +54,8 @@ declare
   v_qr            record;
   v_client_id     uuid;
   v_customer_id   uuid;
+  v_linked        uuid;
+  v_passed_over   boolean := false;
   v_package_id    uuid;
   v_template_id   uuid;
   v_preset        text;
@@ -91,18 +101,30 @@ begin
   v_address  := nullif(btrim(coalesce(v_qr.address, '')), '');
 
   -- (b) resolve or create the CLIENT (the party delivery mail needs: clients.email). Never changes an existing client.
-  --     1. the client already linked to this request: a converted lead (leads.quote_request_id -> leads.client_id);
-  --        the most recently linked lead wins when several point at the request;
-  --     2. else the client with the same email, ignoring case and spaces; when SEVERAL clients share it, the one
-  --        created first is used, always the same one, and a notice is logged;
+  --     The EMAIL ON THE REQUEST decides: the quote, the invoice and the receipt go there, so the files go there too.
+  --     1. the client linked to this request through a converted lead (leads.quote_request_id -> leads.client_id; the
+  --        most recent lead if several), but only when its email is the request's (ignoring case and spaces) or the
+  --        request has no email. A phoned-in lead is linked by phone number, so its client can hold an older email:
+  --        that client is passed over, and the job's note says so (no address is written there);
+  --     2. else the client with the request's email, ignoring case and spaces; when SEVERAL share it, the one created
+  --        first is used, always the same one, and a notice is logged;
   --     3. else a new client made from the request.
   select l.client_id
-    into v_client_id
+    into v_linked
     from leads l
     join clients c on c.id = l.client_id
    where l.quote_request_id = v_qr.id
    order by l.created_at desc
    limit 1;
+
+  if v_linked is not null then
+    if v_email is null
+       or exists (select 1 from clients c where c.id = v_linked and lower(btrim(coalesce(c.email, ''))) = lower(v_email)) then
+      v_client_id := v_linked;
+    else
+      v_passed_over := true;
+    end if;
+  end if;
 
   if v_client_id is null and v_email is not null then
     select c.id
@@ -128,7 +150,11 @@ begin
   end if;
 
   -- The deprecated customers row is kept as before: the customer portal and invoice-payment-claim still read it.
-  v_customer_id := upsert_customer_from_quote_request(v_quote.request_id);
+  -- customers.email is NOT NULL, so a request with no email gets no customers row (customer_id stays empty, which the
+  -- column allows); the old call would have undone the whole accept.
+  if v_email is not null then
+    v_customer_id := upsert_customer_from_quote_request(v_quote.request_id);
+  end if;
 
   -- (c) property_type. Residential wins if stated outright, otherwise any
   --     commercial-ish token promotes it. Free-text job_type from the web form
@@ -236,7 +262,9 @@ begin
     --     fn_marketplace_lead_to_mission writes round(bid_amount)::integer.
     round(v_quote.total)::integer,
     -- Make the template choice visible to the sortie operator instead of silent.
-    'Auto-created from accepted quote (client linked). Processing template: '
+    case when v_preset is null then 'CHECK FIRST: NO PROCESSING TEMPLATE MATCHED. ' else '' end
+      || case when v_passed_over then 'CHECK THE CLIENT: the client linked to the lead has a different email from the quote request, so another client was used. ' else '' end
+      || 'Auto-created from accepted quote (client linked). Processing template: '
       || coalesce(
            v_preset,
            'NONE MATCHED (job_type: '
