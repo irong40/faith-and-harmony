@@ -51,8 +51,9 @@ const post = (body: unknown, token?: string) => req("https://x.test/fn", { body,
 const REFUSED = [[undefined, 401], [ANON, 401], [" ", 401], ["pilot", 403]] as const;
 
 type Row = Record<string, any>;
-function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = [], failInsert?: { table: string; times: number }) {
+function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = [], failInsert?: { table: string; times: number; lost?: boolean }) {
   let failsLeft = failInsert?.times ?? 0;
+  const seenIds = new Set<string>(); // notifications.id is a primary key: a second row with the same id is refused
   const storage = { uploads: [] as Row[], signed: [] as string[] };
   const selects: string[] = [];
   return {
@@ -82,11 +83,23 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = [], failInse
           maybeSingle: () => Promise.resolve({ data: hits()[0] ?? null, error: null }),
           then: (ok: (v: unknown) => unknown) => {
             if (updating) for (const r of hits()) Object.assign(r, updating);
+            if (inserted && written && table === "notifications" && typeof written.id === "string") {
+              if (seenIds.has(written.id)) {
+                written.failed = true; // the primary key refused it: the first row stands
+                return Promise.resolve({ data: null, error: { code: "23505", message: "duplicate key value violates unique constraint" } }).then(ok);
+              }
+            }
             if (inserted && failInsert && failInsert.table === table && failsLeft > 0) {
               failsLeft--;
+              if (failInsert.lost) {
+                // The database saved the row, but the answer never came back.
+                if (written && typeof written.id === "string") seenIds.add(written.id);
+                return Promise.resolve({ data: null, error: { message: "fetch failed" } }).then(ok);
+              }
               if (written) written.failed = true; // recorded, but the database refused it
               return Promise.resolve({ data: null, error: { code: "23514", message: "refused" } }).then(ok);
             }
+            if (inserted && written && table === "notifications" && typeof written.id === "string") seenIds.add(written.id);
             return Promise.resolve({ data: inserted ? [] : hits(), error: null, count: hits().length }).then(ok);
           },
         };
@@ -431,7 +444,7 @@ function msgDb(
     limiterThrows?: boolean;
     brokenBucket?: string;
     counters?: Map<string, number>;
-    failInsert?: { table: string; times: number };
+    failInsert?: { table: string; times: number; lost?: boolean };
     /** The hour the fake database says it is. Tests move it to cross an hour. */
     window?: { w: string };
     /** Only the old take_rate_limit exists: the new migration is not applied. */
@@ -702,62 +715,83 @@ Deno.test("held alert: one slot for each kind of hold, so the overall alert and 
   await handleMessageApi(submit(goodMsg, "198.51.100.200"), msgDeps(m));
   assertEquals(heldAlerts(m).length, 2);
 });
-Deno.test("held alert: the slot is per hour (3600 s), per function and per kind, and a new hour allows a new alert", async () => {
+const MSGS = { table: "messages", one: "message", many: "messages" } as const;
+const HOUR_MS = 3_600_000;
+const T0 = Date.UTC(2026, 11, 29, 15, 10);
+Deno.test("held alert: the id is fixed by function, kind and hour, so the database allows one alert for each; a new hour allows a new one", async () => {
   const m = msgDb();
-  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
-  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", MSGS, T0);
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", MSGS, T0 + 20 * 60_000); // same hour: refused as a duplicate
   assertEquals(heldAlerts(m).length, 1);
-  // Another function in the same hour has its own slot (one alert per function, not one for all of them).
-  await alertHeld(m.db, "quote-request", "sender", "/admin/quote-requests", { table: "quote_requests", one: "quote request", many: "quote requests" });
-  assertEquals(heldAlerts(m).map((w) => w.link), ["/admin/messages", "/admin/quote-requests"]);
-  // Every slot is taken for an hour, not a day.
-  assertEquals([...new Set(m.rpcCalls.filter((c) => c.name === "take_rate_limit_w").map((c) => c.p_window_seconds))], [3600]);
-  assertEquals(m.rpcCalls.filter((c) => c.name === "take_rate_limit_w").every((c) => c.p_max === 1), true);
+  // Another function, and another kind, in the same hour each get their own.
+  await alertHeld(m.db, "quote-request", "sender", "/admin/quote-requests", { table: "quote_requests", one: "quote request", many: "quote requests" }, T0);
+  await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0);
+  assertEquals(heldAlerts(m).map((w) => w.link), ["/admin/messages", "/admin/quote-requests", "/admin/messages"]);
   // The next hour: a new alert.
-  m.clock.w = "2026-12-29T16:00:00+00:00";
-  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
-  assertEquals(heldAlerts(m).length, 3);
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", MSGS, T0 + HOUR_MS);
+  assertEquals(heldAlerts(m).length, 4);
+  const ids = heldAlerts(m).map((w) => w.id);
+  assertEquals(new Set(ids).size, 4);
+  for (const id of ids) assertMatch(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/); // a uuid, as the column needs
+  // The same inputs always give the same id (that is what makes a repeat a duplicate).
+  const again = msgDb();
+  await alertHeld(again.db, "submit-message", "sender", "/admin/messages", MSGS, T0 + 5 * 60_000);
+  assertEquals(heldAlerts(again)[0].id, ids[0]);
+  // No counter is used: the alert needs no migration.
+  assertEquals(m.rpcCalls.length, 0);
 });
-Deno.test("held alert: a failed insert does not use up the hour, and the hour it was taken in is the one that is given back", async () => {
+Deno.test("held alert: while the first alert is failing to save, later held requests keep trying, and the hour still gets its alert (qcheck r2 finding 2)", async () => {
   const m = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
-  const logs: string[] = [], orig = console.error;
-  console.error = (...a: unknown[]) => void logs.push(a.join(" "));
-  try {
-    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
-    assertEquals(heldAlerts(m).length, 0); // the insert was refused
-    assert(logs.some((l) => l.includes("held alert not saved")));
-    // The slot went back to the hour it was taken from ...
-    const give = m.rpcCalls.find((c) => c.name === "release_rate_limit_at")!;
-    assertEquals(give.p_window_start, "2026-12-29T15:00:00+00:00");
-    // ... so the next held request, same hour, raises the alert.
-    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
-    assertEquals(heldAlerts(m).length, 1);
-  } finally {
-    console.error = orig;
-  }
-  // The hour turns between the take and the give-back: the new hour is not touched.
-  const n = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
-  const realFrom = n.db.from;
-  n.db.from = (t: string) => ((n.clock.w = "2026-12-29T16:00:00+00:00"), realFrom(t)); // the clock moves as the insert starts
-  console.error = () => {};
-  try {
-    await alertHeld(n.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
-  } finally {
-    console.error = orig;
-  }
-  assertEquals(n.counters.get("submit-message:held-alert:overall|" + [...n.counters.keys()][0].split("|")[1] + "|2026-12-29T16:00:00+00:00"), undefined); // nothing in the new hour
-  assertEquals([...n.counters.values()], [0]); // the old hour's count went back to zero
-});
-Deno.test("held alert: it never throws and never blocks the save, whatever fails (counter, count, insert)", async () => {
-  const args = ["submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" }] as const;
   const quiet = console.error;
   console.error = () => {};
   try {
-    // The slot counter cannot be read: no alert is written (an unreadable counter must not turn into a mail every request).
-    for (const o of [{ limiterThrows: true }, { noWindowFunctions: true }, { brokenBucket: "held-alert" }]) {
+    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0); // fails
+    assertEquals(heldAlerts(m).length, 0);
+    // Five more held requests arrive in the same hour: the first of them saves the alert, the rest are duplicates.
+    for (let i = 1; i <= 5; i++) await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0 + i * 1000);
+    assertEquals(heldAlerts(m).length, 1);
+    // Failing while others are concurrent: all six asked at once, the first insert fails.
+    const c = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
+    await Promise.all([0, 1, 2, 3, 4, 5].map(() => alertHeld(c.db, "submit-message", "sender", "/admin/messages", MSGS, T0)));
+    assertEquals(heldAlerts(c).length, 1);
+  } finally {
+    console.error = quiet;
+  }
+});
+Deno.test("held alert: an alert that was saved but whose answer was lost is not sent again (qcheck r2 finding 3)", async () => {
+  const m = msgDb({}, { failInsert: { table: "notifications", times: 1, lost: true } });
+  const logs: string[] = [], quiet = console.error;
+  console.error = (...a: unknown[]) => void logs.push(a.join(" "));
+  try {
+    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0); // saved, answer lost
+    for (let i = 1; i <= 10; i++) await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0 + i * 1000);
+  } finally {
+    console.error = quiet;
+  }
+  assertEquals(heldAlerts(m).length, 1); // 11 held requests, one alert
+  assert(logs.some((l) => l.includes("held alert not saved"))); // the lost answer was logged
+  // The same through the handler: 5 held requests while the answer to the first alert is lost.
+  const h = msgDb({}, { failInsert: { table: "notifications", times: 99, lost: false } });
+  void h;
+  const j = msgDb({}, { failInsert: { table: "notifications", times: 1, lost: true } });
+  console.error = () => {};
+  try {
+    for (let i = 0; i < MSG.perSender + 6; i++) await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(j));
+  } finally {
+    console.error = quiet;
+  }
+  assertEquals(heldAlerts(j).length, 1);
+});
+Deno.test("held alert: it never throws and never blocks the save, whatever fails (count, insert)", async () => {
+  const args = ["submit-message", "overall", "/admin/messages", MSGS, T0] as const;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    // A broken counter does not matter: the alert uses none.
+    for (const o of [{ limiterThrows: true }, { noWindowFunctions: true }]) {
       const broken = msgDb({}, o);
       await alertHeld(broken.db, ...args);
-      assertEquals(heldAlerts(broken).length, 0, JSON.stringify(o));
+      assertEquals(heldAlerts(broken).length, 1, JSON.stringify(o));
     }
     const noFrom = msgDb();
     noFrom.db.from = () => {
@@ -790,7 +824,7 @@ Deno.test("message-api submit-message: while mail is held nothing mails for that
   assertEquals(msgBells(m).length, MSG.overall); // and no bell per held message (overall cap)
   assertEquals(heldAlerts(m).filter((a) => a.send_email === true).length, 1); // the one mailed alert
   // Every notification written for a held message is silent; the only one that mails is the alert.
-  const mailing = m.writes.filter((w) => w.table === "notifications" && w.send_email !== false);
+  const mailing = m.writes.filter((w) => w.table === "notifications" && w.send_email !== false && !w.failed);
   assertEquals(mailing.length, MSG.overall + 1); // the ordinary bells before the cap, plus the alert
 });
 Deno.test("message-api submit-message: dotted Gmail spellings are one inbox, so they cannot dodge the inbox cap", async () => {
