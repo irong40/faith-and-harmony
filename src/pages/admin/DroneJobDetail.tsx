@@ -40,6 +40,7 @@ type DroneJobStatus = Database["public"]["Enums"]["drone_job_status"];
 
 interface DroneJob {
   id: string;
+  quote_id?: string | null;
   job_number: string;
   property_address: string;
   property_city: string | null;
@@ -1530,7 +1531,7 @@ export default function DroneJobDetail() {
             )}
 
             {/* Payments Panel */}
-            <PaymentsPanel jobId={job.id} />
+            <PaymentsPanel jobId={job.id} quoteId={job.quote_id ?? null} />
           </TabsContent>
 
           {/* Delivery Tab */}

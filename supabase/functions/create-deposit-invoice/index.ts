@@ -1,6 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { makeAuthorizer } from "../_shared/caller_auth.ts";
 import { isUuid } from "../_shared/mail.ts";
+import { alertTeam } from "../_shared/team_alert.ts";
 import { runInvoiceFlow } from "../_shared/invoice_flow.ts";
 import { dateInDays, dollarsToCents, percentLabel, plainText } from "../_shared/square_invoice.ts";
 
@@ -23,8 +24,9 @@ const SQUARE_BASE =
 
 const SQUARE_API_VERSION = "2024-01-18";
 
-const reply = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+// Every answer says whether Square may have been touched; the caller only treats "no" as a sure failure.
+const reply = (status: number, body: Record<string, unknown>) =>
+  new Response(JSON.stringify({ square_touched: false, ...body }), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -115,7 +117,7 @@ Deno.serve(async (req) => {
       email: requestInfo.email,
       name: requestInfo.name,
       deliveryMethod: "EMAIL",
-      invoiceNumber: `SAI-DEP-${shortId}`,
+      invoiceNumber: `SAI-DEP-${quote_id.toUpperCase()}`, // the whole id: a short one could be shared by two quotes
       title: "Sentinel Aerial Inspections - Deposit Invoice",
       description: `${label} for ${job}, job ${shortId}. Faith and Harmony LLC.`,
       lineName: `${label} - ${job}`,
@@ -129,12 +131,21 @@ Deno.serve(async (req) => {
     }
     console.error(`Deposit invoice not completed for quote ${quote_id}: ${result.code}: ${result.message}`);
     if (result.invoiceId) console.error("RECONCILIATION NEEDED: Square invoice", result.invoiceId, "payment", result.paymentId, "quote", quote_id);
-    const status = result.code === "already_exists" || result.code === "in_progress" || result.code === "conflict" ? 409 : result.code === "square_failed" ? 502 : 500;
+    if (result.code === "mismatch") {
+      // A Square invoice exists for this quote but not for what the quote now says. Nothing was published.
+      await alertTeam(supabase, {
+        title: "Deposit invoice does not match the quote",
+        body: `Quote ${shortId}: the Square invoice for the deposit does not match the quote (amount or customer). It was not published. Check the quote and the invoice in Square, then run the deposit invoice again.`,
+        link: "/admin/pipeline",
+      });
+    }
+    const status = result.code === "already_exists" || result.code === "in_progress" || result.code === "conflict" || result.code === "mismatch" ? 409 : result.code === "square_failed" ? 502 : 500;
     return reply(status, {
       error: result.code === "already_exists" ? "Deposit invoice already exists for this quote" : result.message,
       code: result.code,
       payment_id: result.paymentId,
       square_invoice_id: result.invoiceId,
+      square_touched: result.squareTouched,
     });
   } catch (err) {
     console.error("Unexpected error:", err instanceof Error ? err.message : "unknown");

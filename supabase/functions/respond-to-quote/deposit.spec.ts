@@ -19,10 +19,10 @@ Deno.test("deposit request: sends the service key and the quote id to create-dep
 });
 Deno.test("deposit request: an existing invoice counts as done; every other 409 and every error status is a failure", async () => {
   assertEquals(await go(answer(409, { code: "already_exists" })), { outcome: "ok" });
-  assertEquals(await go(answer(409, { code: "in_progress" })), { outcome: "failed", status: 409, code: "in_progress" });
-  assertEquals(await go(answer(409, { code: "conflict" })), { outcome: "failed", status: 409, code: "conflict" });
-  assertEquals(await go(answer(502, { code: "square_failed" })), { outcome: "failed", status: 502, code: "square_failed" });
-  assertEquals(await go(answer(401, { error: "x" })), { outcome: "failed", status: 401, code: "" });
+  assertEquals(await go(answer(409, { code: "in_progress", square_touched: true })), { outcome: "failed", status: 409, code: "in_progress", touched: true });
+  assertEquals(await go(answer(409, { code: "conflict", square_touched: true })), { outcome: "failed", status: 409, code: "conflict", touched: true });
+  assertEquals(await go(answer(502, { code: "square_failed", square_touched: false })), { outcome: "failed", status: 502, code: "square_failed", touched: false });
+  assertEquals(await go(answer(401, { error: "x" })), { outcome: "failed", status: 401, code: "", touched: true });
 });
 Deno.test("deposit request: no answer is 'unknown', not 'failed', and carries only the error name", async () => {
   const r = await go((() => Promise.reject(new TypeError("connect ECONNRESET secret-host.example"))) as unknown as typeof fetch);
@@ -33,4 +33,11 @@ Deno.test("deposit request: a call that does not answer in time is 'unknown'", a
   const hang = ((_u: string, init: RequestInit) => new Promise((_res, rej) => init.signal!.addEventListener("abort", () => rej(init.signal!.reason)))) as unknown as typeof fetch;
   const r = await go(hang, 20);
   assertEquals(r.outcome, "unknown");
+});
+Deno.test("deposit request: only an answer that says Square was not touched counts as a sure failure; no body or a 5xx with no word on it is 'maybe'", async () => {
+  assertEquals((await go(answer(500, { code: "record_failed", square_touched: true }))).outcome, "failed");
+  const r = await go(answer(500, { code: "record_failed", square_touched: true }));
+  assertEquals(r.outcome === "failed" && r.touched, true);
+  const bare = await go((() => Promise.resolve(new Response("boom", { status: 500 }))) as unknown as typeof fetch);
+  assertEquals(bare.outcome === "failed" && bare.touched, true, "an unreadable 500 is treated as possibly published");
 });

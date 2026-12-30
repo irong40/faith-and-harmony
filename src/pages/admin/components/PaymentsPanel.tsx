@@ -1,8 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, ExternalLink } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useAuth } from "@/contexts/AuthContext";
+import { useToast } from "@/hooks/use-toast";
+import { AlertTriangle, DollarSign, ExternalLink } from "lucide-react";
 import { format } from "date-fns";
 
 type PaymentStatus = "pending" | "paid" | "overdue" | "waived";
@@ -22,6 +26,14 @@ interface Payment {
 
 interface PaymentsPanelProps {
   jobId: string;
+  /** The job's quote. Deposit rows belong to the quote (they have no job), so without it they never show. */
+  quoteId?: string | null;
+}
+
+interface QuoteInfo {
+  id: string;
+  status: string;
+  deposit_amount: number | null;
 }
 
 const STATUS_BADGE: Record<PaymentStatus, { label: string; variant: "default" | "secondary" | "destructive" | "outline"; className: string }> = {
@@ -39,20 +51,63 @@ function formatCurrency(dollars: number | string): string {
   }).format(Number(dollars));
 }
 
-export default function PaymentsPanel({ jobId }: PaymentsPanelProps) {
+export default function PaymentsPanel({ jobId, quoteId }: PaymentsPanelProps) {
+  const { isAdmin } = useAuth();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [retrying, setRetrying] = useState(false);
+
   const { data: payments, isLoading } = useQuery({
-    queryKey: ["payments", jobId],
+    queryKey: ["payments", jobId, quoteId ?? null],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const base = supabase
         .from("payments")
-        .select("id, payment_type, status, amount, square_invoice_url, customer_email, due_date, paid_at, created_at")
-        .eq("job_id", jobId)
-        .order("payment_type", { ascending: true });
+        .select("id, payment_type, status, amount, square_invoice_url, customer_email, due_date, paid_at, created_at");
+      // Balance rows carry the job; deposit rows only carry the quote.
+      const filtered = quoteId ? base.or(`job_id.eq.${jobId},quote_id.eq.${quoteId}`) : base.eq("job_id", jobId);
+      const { data, error } = await filtered.order("payment_type", { ascending: true });
 
       if (error) throw error;
       return (data ?? []) as Payment[];
     },
   });
+
+  const { data: quote } = useQuery({
+    queryKey: ["payments-quote", quoteId ?? null],
+    enabled: !!quoteId,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("quotes")
+        .select("id, status, deposit_amount")
+        .eq("id", quoteId as string)
+        .maybeSingle();
+      if (error) throw error;
+      return (data ?? null) as QuoteInfo | null;
+    },
+  });
+
+  // An accepted quote with a deposit due whose deposit invoice is not confirmed (no row, or a row with no link yet).
+  const deposit = (payments ?? []).find((p) => p.payment_type === "deposit");
+  const depositDue = !!quote && quote.status === "accepted" && Number(quote.deposit_amount ?? 0) > 0;
+  const depositUnconfirmed = depositDue && (!deposit || (!deposit.square_invoice_url && deposit.status === "pending"));
+
+  const retryDeposit = async () => {
+    if (!quoteId) return;
+    setRetrying(true);
+    // The same once-only path as the customer's acceptance: it finds the invoice if one exists, makes none twice.
+    const { data, error } = await supabase.functions.invoke("create-deposit-invoice", { body: { quote_id: quoteId } });
+    if (error || data?.error) {
+      toast({
+        title: "Deposit invoice not confirmed",
+        description: "Square may already have an invoice for this quote. Check Square before trying again. " + (data?.code ? `(${data.code})` : ""),
+        variant: "destructive",
+      });
+    } else {
+      toast({ title: "Deposit invoice confirmed" });
+    }
+    await queryClient.invalidateQueries({ queryKey: ["payments"] });
+    setRetrying(false);
+  };
 
   return (
     <Card>
@@ -65,11 +120,30 @@ export default function PaymentsPanel({ jobId }: PaymentsPanelProps) {
       <CardContent>
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Loading payments...</p>
-        ) : !payments || payments.length === 0 ? (
+        ) : (!payments || payments.length === 0) && !depositUnconfirmed ? (
           <p className="text-sm text-muted-foreground">No payments found</p>
         ) : (
           <div className="space-y-3">
-            {payments.map((payment) => {
+            {depositUnconfirmed && (
+              <div role="alert" className="flex items-center justify-between rounded-lg border border-destructive p-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 font-medium">
+                    <AlertTriangle className="h-4 w-4 text-destructive" />
+                    Deposit invoice not confirmed
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    The customer accepted this quote but no deposit invoice is confirmed. Square may already have one:
+                    check Square, then retry. Retrying never makes a second invoice.
+                  </p>
+                </div>
+                {isAdmin && (
+                  <Button size="sm" variant="outline" onClick={retryDeposit} disabled={retrying}>
+                    {retrying ? "Retrying..." : "Retry deposit invoice"}
+                  </Button>
+                )}
+              </div>
+            )}
+            {(payments ?? []).map((payment) => {
               const badge = STATUS_BADGE[payment.status] ?? STATUS_BADGE.pending;
               return (
                 <div

@@ -34,6 +34,7 @@ export class World {
   customers: any[] = [];
   orders: any[] = [];
   invoices: any[] = [];
+  deletedInvoices: any[] = [];
   squareCalls: Array<{ method: string; path: string; body: any }> = [];
   invoiceEmailsSent = 0;
   balanceMails: any[] = [];
@@ -144,13 +145,30 @@ export class World {
     if (path === "/v2/invoices/search") {
       const f = body?.query?.filter;
       if (!f?.location_ids?.length) return this.err(400, "MISSING_REQUIRED_PARAMETER", "query.filter.location_ids");
-      if (!f?.customer_ids?.length) return this.err(400, "MISSING_REQUIRED_PARAMETER", "query.filter.customer_ids");
-      return Response.json({ invoices: this.invoices.filter((i) => f.location_ids.includes(i.location_id) && f.customer_ids.includes(i.primary_recipient?.customer_id)) });
+      if (f.location_ids.length > 1 || (f.customer_ids?.length ?? 0) > 1) return this.err(400, "INVALID_VALUE", "query.filter");
+      const all = this.invoices.filter((i) => f.location_ids.includes(i.location_id) && (!f.customer_ids?.length || f.customer_ids.includes(i.primary_recipient?.customer_id)));
+      const limit = body?.limit ?? 100, from = Number(body?.cursor ?? 0);
+      const page = all.slice(from, from + limit);
+      return Response.json({ invoices: page, ...(from + limit < all.length ? { cursor: String(from + limit) } : {}) });
+    }
+    const cm = /^\/v2\/customers\/([^/]+)$/.exec(path);
+    if (cm && r.method === "GET") {
+      const c = this.customers.find((x) => x.id === decodeURIComponent(cm[1]));
+      return c ? Response.json({ customer: c }) : this.err(404, "NOT_FOUND");
     }
     const m = /^\/v2\/invoices\/([^/]+)(\/publish)?$/.exec(path);
     if (m) {
       const inv = this.invoices.find((i) => i.id === decodeURIComponent(m[1]));
       if (!inv) return this.err(404, "NOT_FOUND");
+      if (r.method === "DELETE") {
+        if (inv.status !== "DRAFT") return this.err(400, "INVALID_VALUE", "invoice.status");
+        if (u.searchParams.get("version") !== String(inv.version)) return this.err(400, "VERSION_MISMATCH", "version");
+        this.invoices.splice(this.invoices.indexOf(inv), 1);
+        this.deletedInvoices.push(inv);
+        const o = this.orders.find((x) => x.id === inv.order_id);
+        if (o) o.state = "CANCELED";
+        return Response.json({});
+      }
       if (!m[2]) return Response.json({ invoice: inv });
       return this.withIdem(body?.idempotency_key, body, () => {
         if (inv.status !== "DRAFT") return this.err(400, "INVALID_VALUE", "invoice.status");
@@ -241,7 +259,7 @@ export class World {
       const items = Array.isArray(body) ? body : [body];
       const made: any[] = [];
       for (const it of items) {
-        const row = { id: uuid(), status: "pending", created_at: new Date(Date.now()).toISOString(), square_invoice_id: null, square_invoice_url: null, job_id: null, delivery_date: null, ...it };
+        const row = { id: uuid(), status: "pending", created_at: new Date(Date.now()).toISOString(), square_invoice_id: null, square_invoice_url: null, job_id: null, delivery_date: null, invoice_mail_claimed_at: null, invoice_mailed_at: null, ...it };
         if (table === "payments") {
           if (!(Number(row.amount) > 0)) return Response.json({ code: "23514", message: "payments_amount_check" }, { status: 400 });
           if (this.uniqueIndex && this.payments.some((x) => x.quote_id === row.quote_id && x.payment_type === row.payment_type)) return Response.json({ code: "23505", message: "duplicate key value violates unique constraint" }, { status: 409 });

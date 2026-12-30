@@ -90,23 +90,75 @@ Deno.test("D2: the deposit function does not answer at all: unknown, the team is
   }, (w) => w.fault({ times: 99, throws: true, match: (r) => r.path.includes("/functions/v1/create-deposit-invoice") }));
 });
 
-Deno.test("the invoice failed AND the team cannot be told: the customer is not left accepted, the quote goes back to sent", async () => {
+Deno.test("the invoice failed AND the team cannot be told: the quote stays accepted, the database shows 'no invoice confirmed', the customer is told the team will follow up", async () => {
   await scenario(async (w, accept, clock) => {
     const r = await accept();
-    assertEquals(r.status, 503);
+    assertEquals([r.status, r.body.new_status], [200, "accepted"]);
+    assertFalse(/fail|could not|error|try again/i.test(JSON.stringify(r.body)), "the customer is never told it failed");
     assertFalse(/\u2014/.test(JSON.stringify(r.body)));
-    assertEquals(w.quotes[0].status, "sent");
-    assertEquals(w.quotes[0].accepted_at, null);
-    assertEquals(w.notifications.length, 0);
-    // and once the platform is back, the same link works
+    assertEquals(w.quotes[0].status, "accepted", "nothing is reopened");
+    assertEquals(w.notifications.length, 0, "the alert could not be saved");
+    // the durable state a screen can show: an accepted quote whose deposit row has no confirmed invoice
+    assertEquals([w.payments.length, w.payments[0].payment_type, w.payments[0].status, w.payments[0].square_invoice_url], [1, "deposit", "pending", null]);
+    // and the retry (the admin button, or the customer's link) finishes it
     w.faults.length = 0;
-    clock.advance(3 * 60_000); // the held row from the failed try is free again
+    clock.advance(3 * 60_000);
     const again = await accept();
-    assertEquals(again.status, 200);
-    assertEquals([w.invoices.length, w.payments.length], [1, 1]);
+    assertEquals(again.status, 409);
+    assertEquals([w.invoices.length, published(w).length, w.payments.length], [1, 1, 1]);
   }, (w) => {
     w.fault({ times: 1, match: (r) => r.path === "/v2/orders" });
     w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") });
+  });
+});
+
+Deno.test("Square may have published (our record of the link failed): the customer is told the team will follow up, the alert says it may exist, and nothing says 'failed'", async () => {
+  await scenario(async (w, accept) => {
+    const r = await accept();
+    assertEquals(r.status, 200);
+    assertFalse(/fail|could not|error|try again/i.test(JSON.stringify(r.body)));
+    assertEquals(published(w).length, 1, "Square did publish");
+    assertEquals(alerts(w).length, 1);
+    assert(/may (already )?(exist|have been)/i.test(alerts(w)[0].body), alerts(w)[0].body);
+    assertFalse(/definitely|did not (make|create)/i.test(alerts(w)[0].body));
+  }, (w) => w.fault({ times: 99, match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_url" in r.body }));
+});
+
+Deno.test("no answer from the deposit function AND the alert fails: still accepted, the row (if any) is the record, no reopen", async () => {
+  await scenario(async (w, accept) => {
+    const r = await accept();
+    assertEquals([r.status, w.quotes[0].status], [200, "accepted"]);
+  }, (w) => {
+    w.fault({ times: 99, throws: true, match: (r) => r.path.includes("/functions/v1/create-deposit-invoice") });
+    w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") });
+  });
+});
+
+Deno.test("a quote past its expiry date cannot be accepted: refused by the server, nothing changes, no job, no Square", async () => {
+  await scenario(async (w, accept) => {
+    const r = await accept();
+    assertEquals([r.status, r.body.status], [409, "expired"]);
+    assertEquals([w.quotes[0].status, w.jobs.length, w.squareCalls.length, w.payments.length, alerts(w).length], ["sent", 0, 0, 0, 0]);
+    assertEquals((await accept("decline")).status, 200, "declining is still allowed");
+  }, (w) => { w.quotes[0].expires_at = "2026-12-01T00:00:00Z"; });
+});
+
+Deno.test("a quote that has not reached its expiry date can be accepted", async () => {
+  await scenario(async (w, accept) => {
+    assertEquals((await accept()).status, 200);
+    assertEquals(published(w).length, 1);
+  }, (w) => { w.quotes[0].expires_at = "2099-01-01T00:00:00Z"; });
+});
+
+Deno.test("a second accept while the first is still working sends no false 'not confirmed' alert", async () => {
+  await scenario(async (w, accept) => {
+    const r = await accept();
+    assertEquals(r.status, 409);
+    assertEquals(alerts(w).length, 0, "a healthy run in progress is not a problem");
+    assertEquals(w.squareCalls.length, 0);
+  }, (w) => {
+    w.quotes[0].status = "accepted";
+    w.payments.push({ id: "pay-live", quote_id: QUOTE, payment_type: "deposit", status: "pending", amount: 156.25, customer_email: "customer@example.com", square_invoice_id: null, square_invoice_url: null, job_id: null, updated_at: "2026-12-30T14:59:30.000Z", invoice_mail_claimed_at: null, invoice_mailed_at: null });
   });
 });
 

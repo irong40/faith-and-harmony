@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { runInvoiceFlow } from "../_shared/invoice_flow.ts";
+import { claimMail, finishMail, releaseMail, runInvoiceFlow } from "../_shared/invoice_flow.ts";
 import { dateInDays, dollarsToCents, plainText } from "../_shared/square_invoice.ts";
 import { alertTeam } from "../_shared/team_alert.ts";
 
@@ -159,7 +159,7 @@ Deno.serve(async (req) => {
       email: requestInfo.email,
       name: requestInfo.name,
       deliveryMethod: "SHARE_MANUALLY", // our own mail carries the link; Square sends nothing
-      invoiceNumber: "SAI-BAL-" + shortId,
+      invoiceNumber: "SAI-BAL-" + job_id.toUpperCase(), // the whole id: a short one could be shared by two jobs
       title: "Sentinel Aerial Inspections - Balance Invoice",
       description: "Balance due for " + jobType + " job " + shortId + ". Faith and Harmony LLC.",
       lineName: "Balance Due - " + jobType,
@@ -167,17 +167,27 @@ Deno.serve(async (req) => {
       idemKey: "bal-" + job_id,
     });
 
-    if (!result.ok) {
+    let payment: { id: string };
+    let publishedInvoice: { id: string | undefined; public_url: string | null | undefined };
+    if (result.ok) {
+      payment = { id: result.paymentId };
+      publishedInvoice = { id: result.invoiceId, public_url: result.invoiceUrl };
+    } else if (result.code === "already_exists" && result.invoiceUrl && !result.mailedAt) {
+      // The invoice and its link are saved but the customer's mail was never confirmed sent (a crash or a refused
+      // mail). Running this again sends it. Nothing is made in Square.
+      payment = { id: result.paymentId! };
+      publishedInvoice = { id: result.invoiceId, public_url: result.invoiceUrl };
+    } else {
       console.error("Balance invoice not completed for job " + job_id + ": " + result.code + ": " + result.message);
       if (result.invoiceId) console.error("RECONCILIATION NEEDED: Square invoice", result.invoiceId, "payment", result.paymentId, "job", job_id);
       if (result.code !== "already_exists" && result.code !== "in_progress") {
         await alertTeam(supabase, {
-          title: "Balance invoice needs attention",
+          title: result.code === "mismatch" ? "Balance invoice does not match the quote" : "Balance invoice needs attention",
           body: `Job ${shortId}: the balance invoice was not completed (${result.code}). Payment record ${result.paymentId ?? "none"}. Run Create Balance Invoice again after two minutes; if it repeats, check the Square invoice list.`,
           link: "/admin/drone-jobs/" + job_id,
         });
       }
-      const status = result.code === "already_exists" || result.code === "in_progress" || result.code === "conflict" ? 409 : result.code === "square_failed" ? 502 : 500;
+      const status = result.code === "already_exists" || result.code === "in_progress" || result.code === "conflict" || result.code === "mismatch" ? 409 : result.code === "square_failed" ? 502 : 500;
       return reply(status, {
         error: result.code === "already_exists" ? "Balance invoice already exists for this quote" : result.message,
         code: result.code,
@@ -187,10 +197,15 @@ Deno.serve(async (req) => {
         square_invoice_id: result.invoiceId,
       });
     }
-    const payment = { id: result.paymentId };
-    const publishedInvoice = { id: result.invoiceId, public_url: result.invoiceUrl };
 
-    // Trigger balance due email with previews and payment link
+    // The customer's mail, sent once: claim it, send it, record it. A claim that died is taken again after five minutes.
+    const claimed = await claimMail(supabase, payment);
+    if (claimed === "sent_already") {
+      return reply(409, { error: "Balance invoice already exists for this quote", code: "already_exists", payment_id: payment.id, square_invoice_id: publishedInvoice.id });
+    }
+    if (claimed === "busy") {
+      return reply(409, { error: "The balance mail is being sent by another run", code: "in_progress", payment_id: payment.id });
+    }
     let mailSent = true;
     try {
       const emailResp = await fetch(
@@ -208,24 +223,31 @@ Deno.serve(async (req) => {
           }),
         }
       );
-
       if (!emailResp.ok) {
         console.error("Balance due email refused, status " + emailResp.status);
         mailSent = false;
-      } else {
-        console.log("Balance due email triggered successfully");
       }
     } catch (_emailError) {
       console.error("Balance due email call failed");
       mailSent = false;
     }
     if (!mailSent) {
+      await releaseMail(supabase, payment.id);
       await alertTeam(supabase, {
         title: "Balance invoice made, mail not sent",
-        body: `Job ${shortId}: the invoice exists and is saved (payment ${payment.id}) but the balance mail was not sent. Ask engineering to re-send it (send-balance-due-email, this job).`,
+        body: `Job ${shortId}: the invoice exists and is saved (payment ${payment.id}) but the balance mail was not sent. Use Retry on the job's Payments panel to send it.`,
         link: "/admin/drone-jobs/" + job_id,
       });
       return reply(502, { error: "Invoice created but the customer mail was not sent", code: "mail_failed", payment_id: payment.id, square_invoice_id: publishedInvoice.id });
+    }
+    if (!(await finishMail(supabase, payment.id))) {
+      // Sent, but not recorded as sent: a later run could send it again. Tell the team rather than guess.
+      console.error("Balance mail sent but not recorded, payment " + payment.id);
+      await alertTeam(supabase, {
+        title: "Balance mail sent, not recorded",
+        body: `Job ${shortId}: the balance mail went out but could not be marked sent (payment ${payment.id}). Do not run Create Balance Invoice again for this job.`,
+        link: "/admin/drone-jobs/" + job_id,
+      });
     }
 
     console.log("Balance invoice created: payment=" + payment.id + ", square=" + publishedInvoice.id + ", job=" + job_id);

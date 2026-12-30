@@ -269,3 +269,114 @@ Deno.test("a save that changes no row is a failure, not a success (the answer is
     assertEquals(w.payments[0].square_invoice_url, null);
   }, (w) => w.fault({ times: 99, reply: [], match: (r) => r.method === "PATCH" && r.path.endsWith("/payments") && r.body && "square_invoice_url" in r.body }));
 });
+
+// ---- round 1: what an invoice already in Square must match, full ids, corrected emails, long lists ----
+const aliveQuote = (w: World) => w.quotes[0];
+const seedDraft = (w: World, over: Record<string, unknown> = {}) => {
+  w.customers.push({ id: "CUST-SEED", email_address: "customer@example.com" });
+  w.invoices.push({ id: "inv:seed-1", version: 0, status: "DRAFT", location_id: "LOC", order_id: "ord-seed", primary_recipient: { customer_id: "CUST-SEED" }, payment_requests: [{ request_type: "BALANCE", computed_amount_money: { amount: 15625, currency: "USD" } }], delivery_method: "EMAIL", invoice_number: "SAI-DEP-" + QUOTE.toUpperCase(), title: "t", description: "d", accepted_payment_methods: { card: true }, ...over });
+};
+const rowNoInvoice = (w: World) => w.payments.push({ id: "pay-s", quote_id: QUOTE, payment_type: "deposit", status: "pending", amount: 156.25, customer_email: "customer@example.com", square_invoice_id: null, square_invoice_url: null, job_id: null, delivery_date: null, updated_at: "2026-12-30T10:00:00.000Z", invoice_mail_claimed_at: null, invoice_mailed_at: null });
+const publishCalls = (w: World) => w.squareCalls.filter((c: any) => String(c.path).endsWith("/publish"));
+
+Deno.test("R1-3: a draft found by number is published only when amount, currency and customer match", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals(published(w).length, 1);
+    assertEquals(w.invoices.length, 1, "the matching draft was used, none made");
+  }, (w) => { rowNoInvoice(w); seedDraft(w); });
+});
+
+for (const [what, over] of [
+  ["a different amount", { payment_requests: [{ request_type: "BALANCE", computed_amount_money: { amount: 99999, currency: "USD" } }] }],
+  ["a different currency", { payment_requests: [{ request_type: "BALANCE", computed_amount_money: { amount: 15625, currency: "CAD" } }] }],
+  ["two payment requests", { payment_requests: [{ computed_amount_money: { amount: 10000, currency: "USD" } }, { computed_amount_money: { amount: 5625, currency: "USD" } }] }],
+  ["a different customer", { primary_recipient: { customer_id: "CUST-OTHER" } }],
+] as Array<[string, Record<string, unknown>]>) {
+  Deno.test(`R1-3: a draft found by number with ${what} is NOT published, nothing new is made, the team is told, the answer is 409 mismatch`, async () => {
+    await scenario(async (w, call) => {
+      const r = await call();
+      assertEquals([r.status, r.body.code], [409, "mismatch"]);
+      assertEquals(publishCalls(w).length, 0, "never published");
+      assertEquals([published(w).length, w.invoices.length, w.invoiceEmailsSent], [0, 1, 0]);
+      const a = w.notifications.filter((n) => n.type === "system");
+      assertEquals(a.length, 1);
+      assert(a[0].body.includes(QUOTE.slice(0, 8)) || a[0].body.includes("Quote"));
+      assertEquals(w.payments.length, 1, "the row stays");
+    }, (w) => { rowNoInvoice(w); seedDraft(w, over); });
+  });
+}
+
+Deno.test("R1-3: an invoice that is already published for another amount is left alone and reported, not accepted as 'done'", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [409, "mismatch"]);
+    assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
+    assertEquals(w.payments[0].square_invoice_url, null, "no link is recorded for the wrong invoice");
+  }, (w) => { rowNoInvoice(w); seedDraft(w, { status: "UNPAID", public_url: "https://sq.test/x", payment_requests: [{ computed_amount_money: { amount: 1, currency: "USD" } }] }); });
+});
+
+Deno.test("R1-3: two quotes whose ids start with the same 8 characters get different invoice numbers, within Square's limits, and neither adopts the other's draft", async () => {
+  const Q_A = "33333333-3333-4333-8333-333333333333";
+  const Q_B = "33333333-aaaa-4333-8333-333333333333";
+  await scenario(async (w, call) => {
+    assertEquals((await call(SERVICE, { quote_id: Q_A })).status, 200);
+    assertEquals((await call(SERVICE, { quote_id: Q_B })).status, 200);
+    const nums = w.invoices.map((i) => i.invoice_number);
+    assertEquals(new Set(nums).size, 2);
+    for (const n of nums) assert(n.length <= 191, n);
+    for (const c of w.squareCalls) { const k = c.body?.idempotency_key; if (k) assert(k.length <= 192, k); }
+    assertEquals([published(w).length, w.payments.length], [2, 2]);
+  }, (w) => { w.quotes.length = 0; w.addQuote({ id: Q_A }); w.addQuote({ id: Q_B }); });
+});
+
+Deno.test("R1-13: the customer's email is corrected after a run died before the draft id was saved: the retry works (no reused idempotency key)", async () => {
+  await scenario(async (w, call, clock) => {
+    assertEquals((await call()).status, 502);
+    w.faults.length = 0;
+    w.quotes[0].quote_requests.email = "fixed@example.com";
+    clock.advance(3 * 60_000);
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals(published(w).length, 1);
+    assertEquals(published(w)[0].primary_recipient.customer_id, w.customers.find((c) => c.email_address === "fixed@example.com")!.id);
+    assertEquals(w.payments.length, 1);
+  }, (w) => w.fault({ times: 99, match: (r) => r.path === "/v2/invoices" && r.method === "POST" }));
+});
+
+Deno.test("R1-13: the email is corrected after a draft was saved but never published: the unseen draft is deleted and one new invoice goes to the new address", async () => {
+  await scenario(async (w, call, clock) => {
+    assertEquals((await call()).status, 502); // draft made and saved, publish refused
+    w.faults.length = 0;
+    w.quotes[0].quote_requests.email = "fixed@example.com";
+    clock.advance(3 * 60_000);
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals([published(w).length, w.invoices.length, w.deletedInvoices.length, w.payments.length], [1, 1, 1, 1]);
+    assertEquals(w.invoiceEmailsSent, 1);
+  }, (w) => w.fault({ times: 99, match: (r) => r.path.endsWith("/publish") }));
+});
+
+Deno.test("R1-3: our own invoice is found even when it is on the second page of a long list", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals(r.status, 200, JSON.stringify(r.body));
+    assertEquals([w.invoices.filter((i) => i.invoice_number === "SAI-DEP-" + QUOTE.toUpperCase()).length, published(w).filter((i) => i.invoice_number.startsWith("SAI-DEP")).length], [1, 1]);
+  }, (w) => {
+    rowNoInvoice(w);
+    w.customers.push({ id: "CUST-SEED", email_address: "customer@example.com" });
+    for (let i = 0; i < 130; i++) w.invoices.push({ id: "inv:fill-" + i, version: 0, status: "UNPAID", location_id: "LOC", primary_recipient: { customer_id: "CUST-X" }, payment_requests: [], invoice_number: "OTHER-" + i });
+    seedDraft(w);
+  });
+});
+
+Deno.test("R1-8: an early database error (cannot read the payment row) is a clear 500 with a code, and nothing is sent to Square", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [500, "record_failed"]);
+    assertEquals(w.squareCalls.length, 0);
+    assertEquals(r.body.square_touched, false);
+  }, (w) => w.fault({ times: 99, match: (r) => r.method === "GET" && r.path.endsWith("/payments") }));
+});
+void aliveQuote;

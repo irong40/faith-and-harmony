@@ -24,23 +24,33 @@ const TERMINAL_STATUSES = ["accepted", "declined", "expired", "draft"];
 const ACTIONABLE_STATUSES = ["sent", "revised"];
 
 /**
- * Makes the deposit invoice and waits. If it did not work, the team is told (bell + mail row). Returns
- * "not_recorded" only when the invoice definitely failed and the team could not be told either.
+ * Makes the deposit invoice and waits. If it is not confirmed the team is told (bell + mail row), but that alert is
+ * never the only record: the deposit row (made before Square is called) and the accepted quote stay in the database,
+ * and the Payments panel shows an accepted quote with no confirmed deposit invoice. Nothing is reopened.
+ * `alert` is false for a customer opening the link again: that is a repair attempt, not a new failure.
  */
 // deno-lint-ignore no-explicit-any
-async function ensureDeposit(supabase: any, quoteId: string): Promise<"ok" | "alerted" | "not_recorded"> {
+async function ensureDeposit(supabase: any, quoteId: string, alert = true): Promise<"ok" | "pending_team"> {
   const r = await requestDepositInvoice(fetch, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, quoteId);
   if (r.outcome === "ok") return "ok";
+  // A healthy run in progress, or a mismatch the deposit function already reported, is not a new problem.
+  if (r.outcome === "failed" && (r.code === "in_progress" || r.code === "mismatch")) return "pending_team";
   const short = quoteId.slice(0, 8).toUpperCase();
   const detail = r.outcome === "failed" ? `answer ${r.status}${r.code ? " " + r.code : ""}` : `no answer (${r.reason})`;
   console.error(`Deposit invoice not confirmed for quote ${quoteId}: ${detail}`);
+  if (!alert) return "pending_team";
+  const maybe = r.outcome === "unknown" || r.touched;
   const told = await alertTeam(supabase, {
-    title: "Accepted quote has no deposit invoice",
-    body: `Quote ${short} was accepted by the customer but its deposit invoice was not confirmed (${detail}). Check Payments for this quote, then run Create Deposit Invoice again after two minutes. The customer sees only that the quote was accepted.`,
-    link: "/admin/quotes",
+    title: "Accepted quote has no confirmed deposit invoice",
+    body: `Quote ${quoteId} was accepted by the customer but its deposit invoice is not confirmed (${detail}). ` +
+      (maybe
+        ? "An invoice for it may already exist in Square (published but not recorded here), so check Square and Payments for this quote before doing anything else, then use Retry on the Payments panel of the job. "
+        : "Nothing was sent to Square. Use Retry on the Payments panel of the job. ") +
+      "The customer was told only that the quote is accepted and we will follow up.",
+    link: "/admin/drone-jobs",
   });
-  if (told) return "alerted";
-  return r.outcome === "failed" ? "not_recorded" : "alerted";
+  if (!told) console.error(`Team alert could not be saved for quote ${quoteId}; the deposit row and the accepted quote are the record`);
+  return "pending_team";
 }
 
 Deno.serve(async (req) => {
@@ -81,7 +91,7 @@ Deno.serve(async (req) => {
     // Fetch the quote by token — include request_id for job creation
     const { data: quote, error: fetchError } = await supabase
       .from("quotes")
-      .select("id, status, request_id")
+      .select("id, status, request_id, expires_at")
       .eq("acceptance_token", token)
       .maybeSingle();
 
@@ -103,7 +113,7 @@ Deno.serve(async (req) => {
     // A quote already accepted: asking again for the deposit invoice is safe (it makes none if one exists), so a
     // customer who clicks the link again repairs a deposit invoice that failed the first time.
     if (quote.status === "accepted" && action === "accept") {
-      await ensureDeposit(supabase, quote.id);
+      await ensureDeposit(supabase, quote.id, false);
     }
 
     // Guard: only 'sent' and 'revised' quotes are actionable
@@ -113,6 +123,14 @@ Deno.serve(async (req) => {
           error: `This quote cannot be modified. Current status: ${quote.status}.`,
           status: quote.status,
         }),
+        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // The page hides Accept after the expiry date; the server refuses it too.
+    if (action === "accept" && quote.expires_at && Date.parse(quote.expires_at) < Date.now()) {
+      return new Response(
+        JSON.stringify({ error: "This quote has expired. Please contact Faith and Harmony LLC for a new one.", status: "expired" }),
         { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -164,15 +182,17 @@ Deno.serve(async (req) => {
       }
 
       const deposit = await ensureDeposit(supabase, quote.id);
-      if (deposit === "not_recorded") {
-        // The invoice failed AND nobody could be told. Do not leave the customer "accepted" with no one aware:
-        // put the quote back and ask them to try again.
-        await supabase.from("quotes").update({ status: quote.status, accepted_at: null }).eq("id", quote.id).eq("status", "accepted");
-        return new Response(
-          JSON.stringify({ error: "We could not complete your acceptance just now. Please try again in a few minutes, or contact Faith and Harmony LLC." }),
-          { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
+      console.log(`Quote ${quote.id} accepted via token`);
+      return new Response(
+        JSON.stringify({
+          success: true,
+          action,
+          new_status: updatePayload.status,
+          deposit,
+          ...(deposit === "pending_team" ? { message: "Your quote is accepted. Faith and Harmony LLC will follow up with your deposit invoice." } : {}),
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     console.log(`Quote ${quote.id} ${action}ed via token`);

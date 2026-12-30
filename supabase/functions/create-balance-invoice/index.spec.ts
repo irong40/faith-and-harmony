@@ -239,3 +239,83 @@ Deno.test("two runs that find the same stuck row after the hold both try to take
     assertEquals([w.invoices.length, w.balanceMails.length, w.payments.length], [1, 1, 1]);
   }, (w) => { w.yieldEachRequest = true; w.payments.push(stuckRow({ updated_at: "2026-12-30T10:00:00.000Z" })); });
 });
+
+// ---- round 1 ----
+const mailOk = (w: World) => w.balanceMails.length;
+
+Deno.test("R1-7: the link is saved but the mail failed: running again sends the mail (once), makes no second invoice, and a third run does nothing", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).body.code, "mail_failed");
+    assertEquals([w.invoices.length, mailOk(w)], [1, 0]);
+    w.faults.length = 0;
+    const again = await call();
+    assertEquals(again.status, 200, JSON.stringify(again.body));
+    assertEquals([w.invoices.length, mailOk(w), w.payments.length], [1, 1, 1]);
+    const third = await call();
+    assertEquals([third.status, third.body.code], [409, "already_exists"]);
+    assertEquals([w.invoices.length, mailOk(w)], [1, 1], "no mail twice");
+  }, (w) => w.fault({ times: 1, match: (r) => r.path.endsWith("/functions/v1/send-balance-due-email") }));
+});
+
+Deno.test("R1-7: a refused mail frees the send for the retry at once (no five minute wait)", async () => {
+  await scenario(async (w, call) => {
+    await call();
+    assertEquals(w.payments[0].invoice_mail_claimed_at, null);
+    assertEquals(w.payments[0].invoice_mailed_at, null);
+  }, (w) => w.fault({ times: 99, match: (r) => r.path.endsWith("/functions/v1/send-balance-due-email") }));
+});
+
+Deno.test("R1-14: a mail send claimed a moment ago by another run is not sent again (409 in_progress); a claim older than five minutes that never finished is taken over", async () => {
+  await scenario(async (w, call, clock) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [409, "in_progress"]);
+    assertEquals(mailOk(w), 0);
+    clock.advance(6 * 60_000);
+    const later = await call();
+    assertEquals(later.status, 200, JSON.stringify(later.body));
+    assertEquals([mailOk(w), w.invoices.length], [1, 1]);
+  }, (w) => {
+    w.payments.push(stuckRow({ id: "pay-m", square_invoice_id: null, job_id: JOB, invoice_mail_claimed_at: "2026-12-30T14:59:00.000Z", invoice_mailed_at: null, updated_at: "2026-12-30T10:00:00.000Z" }));
+  });
+});
+
+Deno.test("R1-14: a slow first run overtaken by a second: the mail goes out once", async () => {
+  await scenario(async (w, call) => {
+    const [a, b] = await Promise.all([call(), call()]);
+    assertEquals(mailOk(w), 1);
+    assertEquals(w.invoices.length, 1);
+    assertEquals([a.status, b.status].filter((s) => s === 200).length, 1);
+  }, (w) => { w.yieldEachRequest = true; });
+});
+
+Deno.test("R1-8: an early database error is a clear 500 with a code and the team is told (not a bare 'Internal error')", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [500, "record_failed"]);
+    assertEquals(w.squareCalls.length, 0);
+    assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
+    assert(r.body.error !== "Internal error");
+  }, (w) => w.fault({ times: 99, match: (r) => r.method === "GET" && r.path.endsWith("/payments") }));
+});
+
+Deno.test("R1-3: a draft found by number for another amount is not published and the team is told", async () => {
+  await scenario(async (w, call) => {
+    const r = await call();
+    assertEquals([r.status, r.body.code], [409, "mismatch"]);
+    assertEquals(w.invoices.filter((i) => i.status !== "DRAFT").length, 0);
+    assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
+    assertEquals(mailOk(w), 0);
+  }, (w) => {
+    w.payments.push(stuckRow({ id: "pay-r" }));
+    w.customers.push({ id: "CUST-SEED", email_address: "customer@example.com" });
+    w.invoices.push({ id: "inv:seed-1", version: 0, status: "DRAFT", location_id: "LOC", order_id: "o", primary_recipient: { customer_id: "CUST-SEED" }, payment_requests: [{ computed_amount_money: { amount: 5, currency: "USD" } }], delivery_method: "SHARE_MANUALLY", invoice_number: "SAI-BAL-" + JOB.toUpperCase(), accepted_payment_methods: { card: true } });
+  });
+});
+
+Deno.test("R1-3: invoice numbers carry the whole job id, so two jobs with the same first 8 characters never share one", async () => {
+  await scenario(async (w, call) => {
+    assertEquals((await call()).status, 200);
+    assertEquals(w.invoices[0].invoice_number, "SAI-BAL-" + JOB.toUpperCase());
+    assert(w.invoices[0].invoice_number.length <= 191);
+  });
+});
