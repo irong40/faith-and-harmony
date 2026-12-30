@@ -2,6 +2,7 @@
 // Each test acts as a stranger, a signed-in non-admin, or the real caller, against the real code.
 // Run: DENO_NO_PACKAGE_JSON=1 deno test --no-lock --node-modules-dir=none --allow-env <this file>
 // deno-lint-ignore-file no-explicit-any
+import { refusalReason, resendRefusal } from "./mail_reason.ts";
 import { releaseServe, served } from "./serve_capture.ts"; // first: it must see Deno.serve before any index.ts loads
 import "../send-quote-email/index.ts";
 import "../send-balance-due-email/index.ts";
@@ -119,11 +120,23 @@ function quoteDeps(row: Row | null, failMail = false) {
     deps: {
       authorize: adminOnly(),
       db: f.db,
-      send: (m: OutgoingMail) => (failMail ? Promise.reject(new Error("Resend refused the mail (422 validation_error: secret detail)")) : (mails.push(m), Promise.resolve("mail-id"))),
+      send: (m: OutgoingMail) => (failMail ? Promise.reject(new Error("Resend refused the mail (422 validation_error: The to address customer@example.com is not valid)")) : (mails.push(m), Promise.resolve("mail-id"))),
     },
   };
 }
 const sendQuote = (t: ReturnType<typeof quoteDeps>, body: unknown, token?: string) => handleSendQuote(post(body, token), t.deps);
+
+/** Runs fn and returns everything written with console.error. */
+async function captureErrors(fn: () => Promise<unknown>): Promise<string> {
+  const real = console.error, lines: string[] = [];
+  console.error = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    console.error = real;
+  }
+  return lines.join("\n");
+}
 
 Deno.test("send-quote-email: nobody but a signed-in admin sends it; the public key, no key and a non-admin are refused before anything is read", async () => {
   for (const [token, status] of [[undefined, 401], [ANON, 401], ["service-key", 401], ["pilot", 403]] as const) {
@@ -138,7 +151,7 @@ Deno.test("send-quote-email: the admin page's request (admin token, quote id) ma
   assertEquals(res.status, 200);
   assertEquals(t.mails.map((m) => m.to), ["customer@example.com"]);
   assertEquals(t.mails[0].from, "Sentinel Aerial Inspections <quotes@sentinelaerialinspections.com>");
-  assertEquals(t.mails[0].replyTo, "info@faithandharmonyllc.com"); // main's fallback; a brand row overrides it
+  assertEquals(t.mails[0].replyTo, "inquiries@sentinelaerialinspections.com");
   assertEquals(t.mails[0].subject, "Your Quote from Sentinel Aerial Inspections");
   assertStringIncludes(t.mails[0].html, "Hi Pat Smith,");
   assertStringIncludes(t.mails[0].html, "$300.00");
@@ -175,52 +188,17 @@ Deno.test("send-quote-email: bad id, unknown quote, wrong status, no address, an
     assertEquals(t.mails.length, 0);
   }
   const refused = quoteDeps(quoteRow(), true);
-  const res = await sendQuote(refused, { quote_id: QUOTE }, "admin");
+  let res!: Response;
+  const log = await captureErrors(async () => (res = await sendQuote(refused, { quote_id: QUOTE }, "admin")));
   assertEquals(res.status, 502);
   assertFalse((await res.text()).includes("validation_error"));
+  assertStringIncludes(log, "422 validation_error: The to address [address] is not valid"); // Resend's reason is logged...
+  assertStringIncludes(log, QUOTE);
+  assertFalse(log.includes("customer@example.com"), "...without the customer's address");
   const revised = quoteDeps(quoteRow({ status: "revised" }));
   assertEquals((await sendQuote(revised, { quote_id: QUOTE }, "admin")).status, 200);
 });
 
-Deno.test("send-quote-email: the brand comes from the request's brand row (main's behaviour), with fallbacks, and only safe values reach the mail", async () => {
-  const brand = { slug: "fh", company_name: "Faith and Harmony LLC", tagline: "Hampton Roads", color_primary: "#102030", color_accent: "#aabbcc", color_cta: "#445566", color_light: "#fafafa", from_email: "quotes@faithandharmonyllc.com", reply_to: "contact@faithandharmonyllc.com", base_url: "https://fh.example.org/" };
-  const t = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: brand } }));
-  assertEquals((await sendQuote(t, { quote_id: QUOTE }, "admin")).status, 200);
-  const m = t.mails[0];
-  assertEquals([m.from, m.replyTo, m.subject], ["Faith and Harmony LLC <quotes@faithandharmonyllc.com>", "contact@faithandharmonyllc.com", "Your Quote from Faith and Harmony LLC"]);
-  for (const part of ["#102030", "#aabbcc", "#445566", "Faith and Harmony LLC", "https://fh.example.org/quote/tok-123"]) assertStringIncludes(m.html, part);
-  assertFalse(m.html.includes("https://faithandharmonyllc.com/quote"), "the link uses the brand's base_url");
-  // the same brand given as a one-item list (how the join can return it)
-  const asList = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: [brand] } }));
-  await sendQuote(asList, { quote_id: QUOTE }, "admin");
-  assertEquals(asList.mails[0].replyTo, "contact@faithandharmonyllc.com");
-  assertFalse(m.html.includes(["Faith", "&", "Harmony"].join(" ")), "the name is never written with an ampersand");
-  // no brand row: main's fallbacks
-  const none = quoteDeps(quoteRow());
-  await sendQuote(none, { quote_id: QUOTE }, "admin");
-  assertEquals([none.mails[0].from, none.mails[0].replyTo, none.mails[0].subject], ["Sentinel Aerial Inspections <quotes@sentinelaerialinspections.com>", "info@faithandharmonyllc.com", "Your Quote from Sentinel Aerial Inspections"]);
-  assertStringIncludes(none.mails[0].html, "#1C1C1C");
-  // hostile brand values fall back; nothing unescaped reaches a style, a header or a link
-  const bad = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: { ...brand, color_primary: "red;}</style><script>x()</script>", color_cta: "url(javascript:x)", color_accent: "expression(alert(1))", from_email: "a@b.test\r\nBcc: v@x.test", reply_to: "x y@z.test", company_name: `Evil <b>"Co"</b>`, tagline: XSS, base_url: "https://evil.example/path?x=" } } }));
-  assertEquals((await sendQuote(bad, { quote_id: QUOTE }, "admin")).status, 200);
-  const h = bad.mails[0];
-  assertEquals([h.from, h.replyTo], ["Evil b Co /b <quotes@sentinelaerialinspections.com>", "info@faithandharmonyllc.com"]);
-  for (const x of ["<script", "javascript:", "Bcc:", "<img src=x", "evil.example", "</style>", "expression("]) assertFalse((h.html + h.from + h.subject).includes(x), x);
-  assertStringIncludes(h.html, "#1C1C1C");
-  assert(!/[\r\n]/.test(h.from + h.subject + h.replyTo));
-});
-Deno.test("send-quote-email: a brand name with & is escaped in the page and kept in the header; a very long one is cut", async () => {
-  const brand = { slug: "x", company_name: "Tom & Jerry Co", tagline: "Fish & Chips", from_email: "q@x.test", reply_to: "r@x.test", base_url: "https://x.test" };
-  const t = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: brand } }));
-  await sendQuote(t, { quote_id: QUOTE }, "admin");
-  assertStringIncludes(t.mails[0].html, "Tom &amp; Jerry Co</h1>");
-  assertStringIncludes(t.mails[0].html, "Fish &amp; Chips");
-  assertStringIncludes(t.mails[0].html, "Tom &amp; Jerry Co &mdash;");
-  assertEquals(t.mails[0].from, "Tom & Jerry Co <q@x.test>");
-  const long = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: { ...brand, company_name: "N".repeat(500) } } }));
-  await sendQuote(long, { quote_id: QUOTE }, "admin");
-  assert(long.mails[0].from.length < 160);
-});
 Deno.test("send-quote-email: the mail shows the quote's own figures, dates, notes and link", async () => {
   const t = quoteDeps(quoteRow({ notes: "x".repeat(3000) + "TAIL", acceptance_token: "a'b&c d" }));
   await sendQuote(t, { quote_id: QUOTE }, "admin");
@@ -243,18 +221,28 @@ Deno.test("send-quote-email: an authorizer that throws refuses the caller", asyn
   assertEquals(res.status, 401);
   assertEquals([t.f.reads.length, t.mails.length], [0, 0]);
 });
-Deno.test("send-quote-email: the two live brand rows (2026-12-29) give these senders", async () => {
+// The live fh brand row spells the name with an ampersand (Adam ruled that out 2026-11-27); built here so the site check does not flag the test.
+const AMP_NAME = ["Faith", "&", "Harmony"].join(" ");
+Deno.test("send-quote-email: the sender, reply-to, colors and tagline stay today's (live v17), whatever the brand row says", async () => {
+  // The live sai row (2026-12-29): its from_email and reply_to differ from what quotes use today.
   const sai = { slug: "sai", company_name: "Sentinel Aerial Inspections", tagline: "Professional Drone Services \u2014 Hampton Roads", color_primary: "#1C1C1C", color_accent: "#FF6B35", color_cta: "#FF6B35", color_light: "#F5F5F0", from_email: "info@faithandharmonyllc.com", reply_to: "info@faithandharmonyllc.com", base_url: "https://faithandharmonyllc.com" };
-  const t = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands: sai } }));
-  await sendQuote(t, { quote_id: QUOTE }, "admin");
-  assertEquals([t.mails[0].from, t.mails[0].replyTo], ["Sentinel Aerial Inspections <info@faithandharmonyllc.com>", "info@faithandharmonyllc.com"]);
+  const fh = { ...sai, slug: "fh", company_name: AMP_NAME + " LLC", from_email: "quotes@faithandharmonyllc.com", reply_to: "contact@faithandharmonyllc.com", color_primary: "#5B2C6F" };
+  for (const brands of [sai, [sai], fh, null, undefined]) {
+    const t = quoteDeps(quoteRow({ quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof", brands } }));
+    assertEquals((await sendQuote(t, { quote_id: QUOTE }, "admin")).status, 200);
+    const m = t.mails[0];
+    assertEquals([m.from, m.replyTo, m.subject], ["Sentinel Aerial Inspections <quotes@sentinelaerialinspections.com>", "inquiries@sentinelaerialinspections.com", "Your Quote from Sentinel Aerial Inspections"]);
+    for (const part of ["#0f1e36", "#3b82f6", "#f59e0b", "Veteran-Owned Aerial Services \u2014 Hampton Roads, VA", "https://faithandharmonyllc.com/quote/tok-123"]) assertStringIncludes(m.html, part);
+    for (const gone of ["#1C1C1C", "#FF6B35", "#5B2C6F", "Professional Drone Services", AMP_NAME]) assertFalse(m.html.includes(gone) || (m.from + m.subject).includes(gone), gone);
+  }
 });
 Deno.test("send-quote-email: the query asks for the columns the mail needs, from the quote with this id", async () => {
   const t = quoteDeps(quoteRow());
   await sendQuote(t, { quote_id: QUOTE }, "admin");
   const q = t.f.queries[0];
   assertEquals([q.table, q.filters], ["quotes", [["id", QUOTE]]]);
-  for (const col of ["id", "status", "line_items", "total", "deposit_amount", "notes", "acceptance_token", "expires_at", "quote_requests", "name", "email", "job_type", "brands"]) assertStringIncludes(q.select, col);
+  assertFalse(q.select.includes("brand"), "no brands lookup: today's sender is fixed");
+  for (const col of ["id", "status", "line_items", "total", "deposit_amount", "notes", "acceptance_token", "expires_at", "quote_requests", "name", "email", "job_type"]) assertStringIncludes(q.select, col);
 });
 
 // ============================================================== send-balance-due-email
@@ -272,7 +260,7 @@ function balDeps(opts: { payments?: Row[]; serviceKey?: string | undefined; job?
     deps: {
       serviceKey: "serviceKey" in opts ? opts.serviceKey : SERVICE,
       db: f.db,
-      send: (m: any) => (opts.failMail ? Promise.reject(new Error("Resend refused the mail (422 validation_error: secret detail)")) : (mails.push(m), Promise.resolve("mail-id"))),
+      send: (m: any) => (opts.failMail ? Promise.reject(new Error("Resend refused the mail (422 validation_error: The to address customer@example.com is not valid)")) : (mails.push(m), Promise.resolve("mail-id"))),
     },
   };
 }
@@ -393,20 +381,28 @@ Deno.test("send-balance-due-email: bad ids, unknown job, no quote, no address, a
   assertEquals((await balance(balDeps({ job: { quote_id: null } }), balBody, SERVICE)).status, 400);
   assertEquals((await balance(balDeps({ quote: { quote_requests: { name: "P", email: "nope", job_type: "x" } } }), balBody, SERVICE)).status, 400);
   const refused = balDeps({ failMail: true });
-  const res = await balance(refused, balBody, SERVICE);
+  let res!: Response;
+  const log = await captureErrors(async () => (res = await balance(refused, balBody, SERVICE)));
   assertEquals(res.status, 502);
   assertFalse((await res.text()).includes("validation_error"));
+  assertStringIncludes(log, "422 validation_error: The to address [address] is not valid");
+  assertStringIncludes(log, PAY);
+  assertFalse(log.includes("customer@example.com"), "the customer's address is not logged");
 });
 
 // ============================================================== real wiring: the deployed index.ts files, network faked
-async function withNetwork<T>(opts: { quote?: Row | null; payments?: Row[] }, fn: (seen: string[], resend: Row[]) => Promise<T>): Promise<T> {
+async function withNetwork<T>(opts: { quote?: Row | null; payments?: Row[]; resendRefuses?: boolean }, fn: (seen: string[], resend: Row[]) => Promise<T>): Promise<T> {
   const env = { SUPABASE_URL: "http://db.test", SUPABASE_SERVICE_ROLE_KEY: SERVICE, SUPABASE_ANON_KEY: ANON, RESEND_API_KEY: "resend-key" };
   const before = Object.keys(env).map((k) => [k, Deno.env.get(k)] as const), realFetch = globalThis.fetch, seen: string[] = [], resend: Row[] = [];
   for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
   globalThis.fetch = (async (input: Request | URL | string, init?: RequestInit) => {
     const r = new Request(input, init), u = new URL(r.url);
     seen.push(`${r.method} ${u.hostname}${u.pathname}`);
-    if (u.hostname === "api.resend.com") return (resend.push({ ...(await r.json()), key: r.headers.get("idempotency-key") }), Response.json({ id: "resend-id" }));
+    if (u.hostname === "api.resend.com") {
+      const sent = await r.json();
+      resend.push({ ...sent, key: r.headers.get("idempotency-key") });
+      return opts.resendRefuses ? Response.json({ statusCode: 403, name: "validation_error", message: `The ${sent.from} domain is not verified; to ${sent.to[0]}` }, { status: 403 }) : Response.json({ id: "resend-id" });
+    }
     if (u.hostname !== "db.test") throw new Error(`an outside API was called: ${u.hostname}`);
     const jwt = r.headers.get("authorization")?.replace("Bearer ", "");
     if (u.pathname.includes("/auth/v1/user")) {
@@ -451,8 +447,37 @@ Deno.test("real wiring send-quote-email: the public key, no key, the service key
     assertEquals(res.status, 200);
     assertEquals(resend.length, 1);
     assertEquals(resend[0].to, ["customer@example.com"]);
-    assertEquals(resend[0].reply_to, "info@faithandharmonyllc.com");
+    assertEquals(resend[0].reply_to, "inquiries@sentinelaerialinspections.com");
+    assertEquals(Object.keys(resend[0]).filter((k) => k !== "key").sort(), ["from", "html", "reply_to", "subject", "to"], "no cc, bcc or other recipient field");
+    assertEquals(resend[0].from, "Sentinel Aerial Inspections <quotes@sentinelaerialinspections.com>");
   });
+});
+Deno.test("a very long refusal message is cut, and a message that is not an error is safe to log", () => {
+  assertEquals(refusalReason(new Error("x".repeat(5000))).length, 300);
+  assertEquals(refusalReason("boom"), "unknown");
+  assertEquals(refusalReason(new Error("a\r\nb a@b.test c@d.test")), "a b [address] [address]");
+  assertEquals(resendRefusal(422, { name: "n", message: "m ".repeat(400) }).message.length < 340, true);
+  assertEquals(resendRefusal(500, null).message, "Resend refused the mail (500)");
+});
+Deno.test("real wiring: when Resend refuses, both functions log its status, name and message without the customer's address", async () => {
+  const quoteLog = await withNetwork({ quote: quoteRow(), resendRefuses: true }, async () => {
+    let res!: Response;
+    const log = await captureErrors(async () => (res = await handlerOf("send-quote-email")(withKey(post({ quote_id: QUOTE }), "admin-jwt"))));
+    assertEquals(res.status, 502);
+    return log;
+  });
+  const balLog = await withNetwork({ quote: { id: QUOTE, total: 1000, deposit_amount: 400, quote_requests: { name: "Pat", email: "customer@example.com", job_type: "Roof" } }, payments: [payRow()], resendRefuses: true }, async () => {
+    let res!: Response;
+    const log = await captureErrors(async () => (res = await handlerOf("send-balance-due-email")(withKey(post(balBody), SERVICE))));
+    assertEquals(res.status, 502);
+    return log;
+  });
+  for (const log of [quoteLog, balLog]) {
+    assertStringIncludes(log, "403 validation_error: The Sentinel Aerial Inspections <");
+    assertStringIncludes(log, "domain is not verified; to [address]");
+    assertFalse(log.includes("customer@example.com"));
+    assertFalse(log.includes("resend-key"));
+  }
 });
 Deno.test("real wiring send-balance-due-email: with no service key in the environment nothing is sent, whatever is presented", async () => {
   const h = handlerOf("send-balance-due-email");

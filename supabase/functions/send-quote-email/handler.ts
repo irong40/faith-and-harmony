@@ -4,6 +4,7 @@
 // quote and its request, escaped; the request body carries only the quote id.
 import type { Authorize } from "../_shared/caller_auth.ts";
 import { corsHeaders, esc, isUuid, json, subjectLine } from "../_shared/mail.ts";
+import { refusalReason } from "../_shared/mail_reason.ts";
 
 // deno-lint-ignore no-explicit-any
 type Db = any;
@@ -22,41 +23,21 @@ export interface SendQuoteDeps {
   send: (mail: OutgoingMail) => Promise<string>;
 }
 
-/** Used when the request has no brand row. Same fallbacks as main's brand-from-database version. */
+/** The sender, reply-to, colors and tagline the live function (v17) uses today. Not read from the brands table:
+ * the sai brand row has a different from address and reply-to (they serve process-drip and quote-confirmation-email),
+ * and a quote must keep coming from the same sender until Adam changes it. */
 const DEFAULT_BRAND = {
-  navy: "#1C1C1C",
-  sky: "#FF6B35",
-  accent: "#FF6B35",
+  navy: "#0f1e36",
+  sky: "#3b82f6",
+  accent: "#f59e0b",
   companyName: "Sentinel Aerial Inspections",
-  tagline: "Professional Drone Services — Hampton Roads",
+  tagline: "Veteran-Owned Aerial Services \u2014 Hampton Roads, VA",
   fromEmail: "quotes@sentinelaerialinspections.com",
-  replyTo: "info@faithandharmonyllc.com",
+  replyTo: "inquiries@sentinelaerialinspections.com",
   baseUrl: "https://faithandharmonyllc.com",
 };
 export type Brand = typeof DEFAULT_BRAND;
-const COLOR = /^#[0-9a-fA-F]{3,8}$/;
-const EMAIL_ADDR = /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/;
-const text = (v: unknown, fallback: string, max = 120) => {
-  const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f<>"]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
-  return s || fallback;
-};
-const pick = (v: unknown, ok: (s: string) => boolean, fallback: string) => (typeof v === "string" && ok(v.trim()) ? v.trim() : fallback);
-
-/** The brand of the request, from the brands table, with a fallback for every field. Colors, addresses and the link base are checked, because they go into style attributes, headers and links. */
-export function resolveBrand(row: Record<string, unknown> | null | undefined): Brand {
-  const d = DEFAULT_BRAND;
-  if (!row) return d;
-  return {
-    navy: pick(row.color_primary, (s) => COLOR.test(s), d.navy),
-    sky: pick(row.color_cta, (s) => COLOR.test(s), d.sky),
-    accent: pick(row.color_accent, (s) => COLOR.test(s), d.accent),
-    companyName: text(row.company_name, d.companyName),
-    tagline: text(row.tagline, d.tagline),
-    fromEmail: pick(row.from_email, (s) => EMAIL_ADDR.test(s), d.fromEmail),
-    replyTo: pick(row.reply_to, (s) => EMAIL_ADDR.test(s), d.replyTo),
-    baseUrl: pick(row.base_url, (s) => /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(s.replace(/\/$/, "")), d.baseUrl).replace(/\/$/, ""),
-  };
-}
+export { DEFAULT_BRAND };
 const MAX_LINE_ITEMS = 50;
 const EMAIL = /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/;
 
@@ -190,7 +171,7 @@ export async function handleSendQuote(req: Request, deps: SendQuoteDeps): Promis
 
     const { data: quote, error: quoteErr } = await deps.db
       .from("quotes")
-      .select("id, status, line_items, total, deposit_amount, notes, acceptance_token, expires_at, quote_requests ( name, email, job_type, brands ( slug, company_name, tagline, color_primary, color_accent, color_cta, color_light, from_email, reply_to, base_url ) )")
+      .select("id, status, line_items, total, deposit_amount, notes, acceptance_token, expires_at, quote_requests ( name, email, job_type )")
       .eq("id", quoteId)
       .single();
     if (quoteErr || !quote) return json(404, { error: "Quote not found" });
@@ -202,8 +183,7 @@ export async function handleSendQuote(req: Request, deps: SendQuoteDeps): Promis
     const to = typeof request?.email === "string" ? request.email.trim() : "";
     if (!EMAIL.test(to)) return json(422, { error: "Quote request has no customer email" });
 
-    const brandRow = Array.isArray(request.brands) ? request.brands[0] : request.brands;
-    const brand = resolveBrand(brandRow);
+    const brand = DEFAULT_BRAND;
     const html = quoteHtml(brand, {
       id: quote.id,
       name: request.name,
@@ -226,7 +206,7 @@ export async function handleSendQuote(req: Request, deps: SendQuoteDeps): Promis
       console.log("Quote email sent:", id, "quote:", quoteId);
       return json(200, { success: true, email_id: id });
     } catch (e) {
-      console.error("Quote email refused:", e instanceof Error ? e.name : "unknown");
+      console.error("Quote email refused:", "quote:", quoteId, refusalReason(e));
       return json(502, { error: "Failed to send quote email" });
     }
   } catch (err) {

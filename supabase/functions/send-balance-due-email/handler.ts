@@ -2,6 +2,7 @@
 // create-balance-invoice, which sends the service key. The "Pay Now" link is read from the saved
 // payments row, never from the request, so nobody can aim a customer at their own link. Every
 // value that goes into the mail is escaped.
+import { refusalReason } from "../_shared/mail_reason.ts";
 import { corsHeaders, esc, isUuid, json, subjectLine } from "../_shared/mail.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -190,7 +191,7 @@ export async function handleBalanceDue(req: Request, deps: BalanceDueDeps): Prom
       console.log("Balance due email sent:", id);
       return json(200, { success: true, email_sent_to: to });
     } catch (e) {
-      console.error("Balance due email refused:", e instanceof Error ? e.name : "unknown");
+      console.error("Balance due email refused:", "payment:", payment.id, refusalReason(e));
       return json(502, { error: "Failed to send balance due email" });
     }
   } catch (error) {
