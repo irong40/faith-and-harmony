@@ -350,7 +350,7 @@ export default function DroneJobDetail() {
         .select("payment_type, status")
         .eq("quote_id", job.quote_id)
         .eq("payment_type", "deposit");
-      const warning = depositError ? noPaidDepositWarning([]) : noPaidDepositWarning(depositRows);
+      const warning = noPaidDepositWarning(depositRows, !!depositError);
       if (warning && !window.confirm(warning)) {
         setSendingBalanceInvoice(false);
         return;

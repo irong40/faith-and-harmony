@@ -1,3 +1,4 @@
+import { noPaidDepositWarning } from "@/lib/balanceWarning";
 import { useState, useEffect } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { emitActivityEvent } from "@/components/admin/ActivityFeed";
@@ -60,6 +61,7 @@ interface DroneJob {
   delivery_drive_url: string | null;
   download_url: string | null;
   job_price: number | null;
+  quote_id?: string | null;
   clients?: { id: string; name: string; company: string | null; email: string | null } | null;
   processing_templates?: { path_code: string | null; display_name: string | null } | null;
   drone_packages?: { name: string } | null;
@@ -277,6 +279,20 @@ export default function DeliveryReview() {
   const handleSendBalanceInvoice = async () => {
     if (!job) return;
     setSendingInvoice(true);
+
+    // The balance is the quote total minus the deposit even if the deposit was never invoiced or paid: ask first.
+    if (job.quote_id) {
+      const { data: depositRows, error: depositError } = await supabase
+        .from("payments")
+        .select("payment_type, status")
+        .eq("quote_id", job.quote_id)
+        .eq("payment_type", "deposit");
+      const warning = noPaidDepositWarning(depositRows, !!depositError);
+      if (warning && !window.confirm(warning)) {
+        setSendingInvoice(false);
+        return;
+      }
+    }
 
     const { data, error } = await supabase.functions.invoke("create-balance-invoice", {
       body: { job_id: job.id },

@@ -63,3 +63,23 @@ Deno.test({ name: "R2-3: a send with no id back is not success either; a good se
   const ok = await receipt({ amount: 5 }, { total: 10, deposit_amount: 5 });
   assertEquals([ok.status, ok.mails[0].__key], [200, "receipt-pay-1"]);
 } });
+
+async function receiptFiles(files?: string) {
+  const w = new World(); w.served = served;
+  w.addQuote({ id: "q1", total: 625, deposit_amount: 125 }); w.jobs.push({ id: "job-1", quote_id: "q1" });
+  w.payments.push({ id: "pay-1", quote_id: "q1", payment_type: "balance", status: "paid", customer_email: "customer@example.com", paid_at: "2026-12-30T15:00:00Z", amount: 500 });
+  const restore = w.install(); const inner = globalThis.fetch; let html = "";
+  globalThis.fetch = ((input: Request | URL | string, init?: RequestInit) => { const r = new Request(input, init);
+    if (new URL(r.url).hostname === "api.resend.com") return r.json().then((b) => { html = String(b.html); return Response.json({ id: "m" }); }); return inner(r); }) as typeof fetch;
+  const saved = [console.error, console.log]; console.error = () => {}; console.log = () => {};
+  try { await served.get("send-payment-receipt-email")!(new Request("http://x.test/fn", { method: "POST", body: JSON.stringify({ job_id: "job-1", payment_id: "pay-1", files }) })); return html; }
+  finally { [console.error, console.log] = saved; restore(); }
+}
+
+Deno.test({ name: "R3-1: the receipt says only what is true about the files: not finished (later), being sent (default), already sent", sanitizeOps: false, sanitizeResources: false, fn: async () => {
+  const later = await receiptFiles("later"), sending = await receiptFiles(), sent = await receiptFiles("sent");
+  assert(later.includes("not finished yet") && later.includes("when they are ready") && !later.includes("being prepared"));
+  assert(sending.includes("We are sending your download links") && !sending.includes("not finished"));
+  assert(sent.includes("went out in a separate email") && !sent.includes("not finished"));
+  assertFalse([later, sending, sent].some((h) => h.includes("once your files are ready for review")));
+} });

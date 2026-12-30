@@ -5,7 +5,15 @@ export interface DepositRow {
   status: string;
 }
 
-export function noPaidDepositWarning(rows: DepositRow[] | null | undefined): string | null {
+export function noPaidDepositWarning(rows: DepositRow[] | null | undefined, lookupFailed = false): string | null {
+  // When the deposit could not be read, say that. "No paid deposit" would be a claim nobody checked.
+  if (lookupFailed) {
+    return (
+      "The deposit could not be looked up just now, so it is not known whether the deposit was paid. The balance invoice " +
+      "bills the quote total minus the deposit either way. Check the Payments panel and Square first. " +
+      "Send the balance invoice anyway?"
+    );
+  }
   const paid = (rows ?? []).some((r) => r.payment_type === "deposit" && r.status === "paid");
   if (paid) return null;
   return (

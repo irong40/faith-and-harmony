@@ -4,6 +4,8 @@ import { claimMarker, finishMarker, releaseMarker } from "../_shared/claim.ts";
 
 // A job moves to "paid" only from a status before it. A later notice never moves a job backwards.
 const BEFORE_PAID = ["intake", "scheduled", "captured", "uploaded", "ingested", "complete"];
+// Statuses where the files already went out. Any other status that is not "paid" means the work is not ready.
+const DELIVERED = ["delivered", "photos_delivered"];
 // Square repeats a notice that is not answered in 10 seconds, so each mail call gets less than that.
 const MAIL_CALL_MS = Number(Deno.env.get("WEBHOOK_MAIL_TIMEOUT_MS") ?? "8000");
 // Invoice numbers of the invoices this system makes; any other invoice in the Square account is an ordinary sale.
@@ -164,11 +166,13 @@ Deno.serve(async (req) => {
     // in this Square account (a sale made in Square by hand) is not ours and is acknowledged quietly.
     const ours = invoiceNumber === "" || OUR_INVOICE_PREFIXES.some((p) => invoiceNumber.startsWith(p));
     if (ours) {
-      await alertTeam(supabase, {
+      // If the team cannot be told, answer an error: Square repeats the notice and the alert is tried again.
+      const told = await alertTeam(supabase, {
         title: "A paid Square invoice matches no payment record",
         body: `Square reports invoice ${squareInvoiceId}${invoiceNumber ? ` (number ${invoiceNumber})` : ""} paid, but no payment record carries that invoice id. Find the payment in Square and the quote or job it belongs to, and record it by hand.`,
         link: "/admin/drone-jobs",
       });
+      if (!told) return fail("Team alert not saved (no matching payment)");
     }
     return new Response(
       JSON.stringify({ received: true, processed: false, reason: "no matching payment" }),
@@ -177,11 +181,12 @@ Deno.serve(async (req) => {
   }
   if (rows.length > 1) {
     // A resend cannot fix this; a person has to. Say so and stop the resends.
-    await alertTeam(supabase, {
+    const told = await alertTeam(supabase, {
       title: "Square payment matches more than one payment record",
       body: `Square invoice ${squareInvoiceId} is saved on ${rows.length} payment records (${rows.map((r: { id: string }) => r.id).join(", ")}). The payment was not recorded. Check Payments and Square.`,
       link: "/admin/drone-jobs",
     });
+    if (!told) return fail("Team alert not saved (more than one matching payment)");
     return new Response(
       JSON.stringify({ received: true, processed: false, reason: "more than one matching payment" }),
       { status: 200, headers: { "Content-Type": "application/json" } }
@@ -213,38 +218,46 @@ Deno.serve(async (req) => {
   if (payment.payment_type !== "balance") return done(payment);
 
   // Balance payment lifecycle: job to paid, receipt, delivery. Find the drone_job: the row's job, else by quote.
+  // A person has to fix a missing job or two jobs on one quote, and a repeat cannot: tell the team and stop the repeats.
+  const stuck = async (title: string, body: string) => {
+    console.warn(`Square webhook: ${title}`);
+    if (!(await alertTeam(supabase, { title, body, link: "/admin/drone-jobs" }))) return fail(`Team alert not saved (${title})`);
+    return done(payment);
+  };
   let jobId: string | null = payment.job_id ?? null;
   if (!jobId && payment.quote_id) {
-    const { data: jobRow, error: jobLookupError } = await supabase.from("drone_jobs").select("id").eq("quote_id", payment.quote_id).maybeSingle();
+    const { data: jobRows, error: jobLookupError } = await supabase.from("drone_jobs").select("id").eq("quote_id", payment.quote_id);
     if (jobLookupError) return fail("Job lookup failed", jobLookupError);
-    jobId = jobRow?.id ?? null;
+    if ((jobRows ?? []).length > 1) {
+      return stuck("Paid balance: more than one job on the quote", `Payment ${payment.id} was paid, but its quote has ${(jobRows ?? []).length} jobs (${(jobRows ?? []).map((j: { id: string }) => j.id).join(", ")}), so no receipt or delivery went out. Decide which job it belongs to and send both by hand.`);
+    }
+    jobId = jobRows?.[0]?.id ?? null;
   }
   if (!jobId) {
-    console.warn(`Balance payment ${payment.id} has no associated drone_job`);
-    await alertTeam(supabase, {
-      title: "Paid balance has no job",
-      body: `Payment ${payment.id} was paid but no job is linked to it, so no receipt or delivery went out. Find the job and send both by hand.`,
-      link: "/admin/drone-jobs",
-    });
-    return done(payment);
+    return stuck("Paid balance has no job", `Payment ${payment.id} was paid but no job is linked to it, so no receipt or delivery went out. Find the job and send both by hand.`);
   }
 
   // The job moves to paid only from an earlier status. "delivered" (or anything later) never goes back.
   const { error: moveError } = await supabase.from("drone_jobs").update({ status: "paid" }).eq("id", jobId).in("status", BEFORE_PAID).select("id");
   if (moveError) return fail(`Failed to move job ${jobId} to paid`, moveError);
   const { data: job, error: jobError } = await supabase.from("drone_jobs").select("id, status").eq("id", jobId).maybeSingle();
-  if (jobError || !job) return fail("Job lookup failed", jobError);
+  if (jobError) return fail("Job lookup failed", jobError);
+  if (!job) {
+    return stuck("Paid balance: its job is gone", `Payment ${payment.id} was paid, but the job it names (${jobId}) no longer exists, so no receipt or delivery went out. Find the customer's job and send both by hand.`);
+  }
+  // What the receipt may tell the customer about the files: they are going out now, went out already, or not ready.
+  const files = job.status === "paid" ? "sending" : DELIVERED.includes(job.status) ? "sent" : "later";
 
   // The receipt and the delivery are independent: neither waits for, or is blocked by, the other. Each is claimed
   // first, so two notices at the same moment send one of each, and each ends by being recorded or released.
   const [receipt, delivery] = await Promise.all([
-    step(supabase, payment.id, { claimCol: "receipt_claimed_at", doneCol: "receipt_sent_at" }, "send-payment-receipt-email", { job_id: jobId, payment_id: payment.id }, "Receipt mail not sent", `Payment ${payment.id} (job ${jobId}) was paid and the customer's files are on their way, but the receipt mail was not sent. It is tried again when Square repeats the notice; if it keeps failing, check the customer's address.`),
+    step(supabase, payment.id, { claimCol: "receipt_claimed_at", doneCol: "receipt_sent_at" }, "send-payment-receipt-email", { job_id: jobId, payment_id: payment.id, files }, "Receipt mail not sent", `Payment ${payment.id} (job ${jobId}) was paid, but the receipt mail was not sent. It is tried again when Square repeats the notice; if it keeps failing, check the customer's address.`, `The receipt mail for payment ${payment.id} (job ${jobId}) got no answer in time and may have gone out. Do not send it again by hand; check the customer's inbox first.`),
     job.status === "paid"
-      ? step(supabase, payment.id, { claimCol: "delivery_claimed_at" }, "drone-delivery-email", { job_id: jobId }, "Delivery mail not sent", `Job ${jobId} was paid but its delivery mail was not sent. It is tried again when Square repeats the notice; or send the delivery from the job page.`)
-      : Promise.resolve("skipped" as const),
+      ? step(supabase, payment.id, { claimCol: "delivery_claimed_at" }, "drone-delivery-email", { job_id: jobId }, "Delivery mail not sent", `Job ${jobId} was paid but its delivery mail was refused. Check that the job has a client with an email, and a files link. It is tried again when Square repeats the notice, so fix that first.`, `The delivery mail for job ${jobId} got no answer in time and may have gone out. Do not send it again by hand: if the job now shows Delivered, the customer has the files. The notice is repeated and the delivery is tried again only if the job is still Paid.`)
+      : DELIVERED.includes(job.status) ? Promise.resolve("skipped" as const) : waiting(supabase, payment.id, jobId, job.status),
   ]);
   // A failed or unfinished step is answered with an error so Square repeats the notice; a repeat does only what is
-  // still undone. Square stops after 11 tries over 24 hours; the alerts say what to do by hand.
+  // still undone. Square stops after 12 tries in all (the first and 11 repeats) over 24 hours; the alerts say what to do by hand.
   if (receipt === "failed" || receipt === "busy" || delivery === "failed" || delivery === "busy") {
     return fail(`Not finished: receipt ${receipt}, delivery ${delivery}`);
   }
@@ -260,7 +273,7 @@ function done(payment: { id: string; payment_type: string }): Response {
 
 /** Claim one mail step, call its function with a short timeout, then record it or release it. */
 // deno-lint-ignore no-explicit-any
-async function step(db: any, paymentId: string, cols: { claimCol: string; doneCol?: string }, slug: string, body: unknown, title: string, text: string): Promise<"done" | "sent" | "busy" | "failed"> {
+async function step(db: any, paymentId: string, cols: { claimCol: string; doneCol?: string }, slug: string, body: unknown, title: string, text: string, timeoutText: string): Promise<"done" | "sent" | "busy" | "failed"> {
   let claim: "claimed" | "done" | "busy";
   try {
     claim = await claimMarker(db, paymentId, cols);
@@ -295,6 +308,29 @@ async function step(db: any, paymentId: string, cols: { claimCol: string; doneCo
   // A refusal frees the step for the next notice. No answer at all (a timeout) keeps the claim: the mail may have
   // gone, so nothing repeats it until the claim is old enough to be taken as dead.
   if (definite) await releaseMarker(db, paymentId, cols.claimCol);
-  await alertTeam(db, { title, body: text, link: "/admin/drone-jobs" });
+  await alertTeam(db, definite ? { title, body: text, link: "/admin/drone-jobs" } : { title: title.replace(" not sent", " may have been sent"), body: timeoutText, link: "/admin/drone-jobs" });
   return "failed";
+}
+
+/** The customer has paid but the job is not at a stage where the files can go out. Tell the team once per payment. */
+// deno-lint-ignore no-explicit-any
+async function waiting(db: any, paymentId: string, jobId: string, status: string): Promise<"done" | "sent" | "busy" | "failed"> {
+  let claim: "claimed" | "done" | "busy";
+  try {
+    claim = await claimMarker(db, paymentId, { claimCol: "delivery_claimed_at" });
+  } catch (e) {
+    console.error("Square webhook: waiting claim failed", e instanceof Error ? e.message : "");
+    return "failed";
+  }
+  if (claim !== "claimed") return claim === "busy" ? "done" : claim; // another notice is telling the team, or already did
+  const told = await alertTeam(db, {
+    title: "Customer has paid and is waiting for the files",
+    body: `Payment ${paymentId} for job ${jobId} was paid, but the job is in status "${status}", so the files were not sent. When the work is ready, open the job and press Send Delivery Email on its Delivery tab (or Send Email on the Delivery Review page).`,
+    link: "/admin/drone-jobs",
+  });
+  if (!told) {
+    await releaseMarker(db, paymentId, "delivery_claimed_at");
+    return "failed";
+  }
+  return "sent";
 }

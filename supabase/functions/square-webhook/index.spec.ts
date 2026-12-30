@@ -226,3 +226,120 @@ Deno.test("two payment rows carrying one Square invoice id: nothing is changed, 
     assertEquals(w.notifications.filter((n) => n.type === "system").length, 1);
   }, (w) => { w.payments.push(pay(), pay({ id: "pay-2", payment_type: "deposit" })); });
 });
+
+// ---------------------------------------------------------------- round 3
+const alerts = (w: World) => w.notifications.filter((n) => n.type === "system");
+const NOT_READY = ["processing", "review_pending", "qa", "revision", "failed", "cancelled", "video_grading", "video_editing", "video_exporting"];
+
+Deno.test("R3-1: a balance paid while the job is still being worked on (nine statuses): one team alert, no delivery, the receipt says the files are not finished, and repeats do not alert again", async () => {
+  for (const st of NOT_READY) {
+    await scenario(async (w, send, mails) => {
+      const bodies: any[] = [];
+      served.set("send-payment-receipt-email", async (req) => { mails.receipt++; bodies.push(await req.json()); return Response.json({ success: true }); });
+      assertEquals((await send()).status, 200, st);
+      for (let i = 0; i < 3; i++) assertEquals((await send()).status, 200, st);
+      assertEquals([mails.delivery, w.jobs[0].status, alerts(w).length], [0, st, 1], st);
+      const a = alerts(w)[0];
+      assert(/paid and is waiting/.test(a.title) && a.body.includes(`"${st}"`) && a.body.includes(JOB) && /Send Delivery Email/.test(a.body), st + ": " + a.title + " / " + a.body);
+      assertEquals([mails.receipt, bodies[0].files], [1, "later"], st + ": the receipt does not promise files");
+    }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; });
+  }
+});
+
+Deno.test("R3-1: no waiting alert when the files already went out (delivered, photos_delivered) or when this notice delivers them", async () => {
+  for (const st of ["delivered", "photos_delivered", "complete"]) {
+    await scenario(async (w, send, mails) => {
+      const bodies: any[] = [];
+      served.set("send-payment-receipt-email", async (req) => { mails.receipt++; bodies.push(await req.json()); return Response.json({ success: true }); });
+      assertEquals((await send()).status, 200);
+      assertEquals(alerts(w).length, 0, st);
+      assertEquals(bodies[0].files, st === "complete" ? "sending" : "sent", st);
+    }, (w) => { w.payments.push(pay()); w.jobs[0].status = st; });
+  }
+});
+
+Deno.test("R3-1: the team cannot be told that a paid customer is waiting: the answer is an error, and the repeat tells them once", async () => {
+  await scenario(async (w, send) => {
+    assertEquals((await send()).status, 500);
+    assertEquals(alerts(w).length, 0);
+    w.faults.length = 0;
+    assertEquals((await send()).status, 200);
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).length, 1);
+  }, (w) => { w.payments.push(pay()); w.jobs[0].status = "qa"; w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") }); });
+});
+
+Deno.test("R3-1: four notices at the same moment for a job in processing: one alert", async () => {
+  await scenario(async (w, send) => {
+    await Promise.all([send(), send(), send(), send()]);
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).length, 1);
+  }, (w) => { w.payments.push(pay()); w.jobs[0].status = "processing"; w.yieldEachRequest = true; });
+});
+
+Deno.test("R3-4: an alert that cannot be saved is answered with an error (unmatched paid invoice, and two rows on one invoice), so Square repeats", async () => {
+  await scenario(async (w, send) => {
+    assertEquals((await send(notice("inv:zzz"))).status, 500);
+    assertEquals((await send()).status, 500);
+    w.faults.length = 0;
+    assertEquals((await send(notice("inv:zzz"))).status, 200);
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).length, 2);
+  }, (w) => { w.payments.push(pay(), pay({ id: "pay-2", payment_type: "deposit" })); w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") }); });
+});
+
+Deno.test("R3-4: a paid balance whose job is gone, or that has no job, or whose quote has two jobs: the team is told once with the cause, and the answer is 200 (twelve useless repeats help nobody)", async () => {
+  const cases: [string, (w: World) => void, RegExp][] = [
+    ["job deleted", (w) => { w.payments.push(pay()); w.jobs.length = 0; }, /no longer exists/],
+    ["no job at all", (w) => { w.payments.push(pay({ job_id: null })); w.jobs.length = 0; }, /no job is linked/],
+    ["two jobs on the quote", (w) => { w.payments.push(pay({ job_id: null })); w.jobs.push({ id: "job-2", quote_id: QUOTE, status: "complete" }); }, /2 jobs/],
+  ];
+  for (const [name, setup, re] of cases) {
+    await scenario(async (w, send, mails) => {
+      const r = await send();
+      assertEquals(r.status, 200, name);
+      assertEquals([alerts(w).length, mails.receipt, mails.delivery], [1, 0, 0], name);
+      assert(re.test(alerts(w)[0].body), name + ": " + alerts(w)[0].body);
+      assertEquals(w.payments[0].status, "paid", name);
+    }, setup);
+  }
+});
+
+Deno.test("R3-4: the 'Paid balance has no job' alert is the one the team sees, and is retried when it cannot be saved", async () => {
+  await scenario(async (w, send) => {
+    assertEquals((await send()).status, 500);
+    w.faults.length = 0;
+    assertEquals((await send()).status, 200);
+    assertEquals(alerts(w).map((a) => a.title), ["Paid balance has no job"]);
+  }, (w) => { w.payments.push(pay({ job_id: null })); w.jobs.length = 0; w.fault({ times: 99, match: (r) => r.method === "POST" && r.path.endsWith("/notifications") }); });
+});
+
+Deno.test("R3-8: the receipt is held by another run: the answer is an error (not 200), no second receipt, delivery is not blocked", async () => {
+  await scenario(async (w, send, mails, clock) => {
+    const r = await send();
+    assertEquals(r.status, 500);
+    assertEquals([mails.receipt, mails.delivery, w.jobs[0].status], [0, 1, "delivered"]);
+    clock.advance(6 * 60_000); // the other run is taken to have died
+    assertEquals((await send()).status, 200);
+    assertEquals(mails.receipt, 1);
+  }, (w) => w.payments.push(pay({ receipt_claimed_at: new Date("2026-12-30T15:00:00Z").toISOString() })));
+});
+
+Deno.test("R3-7: alert texts are true: a refused receipt does not say the files are on their way; a refused delivery names the likely cause; a timed-out delivery says it may have gone and does not invite a send by hand", async () => {
+  await scenario(async (w, send, mails) => {
+    served.set("send-payment-receipt-email", () => Promise.resolve(Response.json({ error: "x" }, { status: 502 })));
+    served.set("drone-delivery-email", () => Promise.resolve(Response.json({ error: "No client email found for this job" }, { status: 400 })));
+    assertEquals((await send()).status, 500);
+    const t = alerts(w).map((a) => a.title + " | " + a.body).join("\n");
+    assertEquals(alerts(w).length, 2);
+    assert(!/on their way/.test(t), t);
+    assert(/client with an email, and a files link/.test(t), t);
+    assert(mails.receipt === 0);
+  }, (w) => w.payments.push(pay()));
+  await scenario(async (w, send, mails) => {
+    served.set("drone-delivery-email", (req) => { mails.delivery++; return new Promise((_r, rej) => req.signal.addEventListener("abort", () => rej(req.signal.reason))); });
+    assertEquals((await send()).status, 500);
+    const a = alerts(w).find((x) => /delivery/i.test(x.title))!;
+    assert(/may have/.test(a.title + a.body) && !/not sent/.test(a.title + a.body) && /Do not send it again by hand/.test(a.body) && !/send the delivery from the job page/.test(a.body), a.title + " | " + a.body);
+  }, (w) => w.payments.push(pay()));
+});

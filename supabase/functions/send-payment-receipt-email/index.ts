@@ -25,6 +25,16 @@ const BRAND = {
 interface ReceiptEmailRequest {
   job_id: string;
   payment_id: string;
+  /** What the receipt may say about the files: "sending" (the delivery mail is going out now, the default),
+   *  "later" (the work is not finished, the team sends the files when it is) or "sent" (they went out already). */
+  files?: "sending" | "later" | "sent";
+}
+
+// The two lines about the files. Never promises more than the caller says is true.
+function filesMessage(files: string | undefined): { head: string; text: string } {
+  if (files === "later") return { head: "Your files are not finished yet.", text: "We will email your download links in a separate message when they are ready." };
+  if (files === "sent") return { head: "Your deliverables have been sent.", text: "Your download links went out in a separate email." };
+  return { head: "Your deliverables are being prepared.", text: "We are sending your download links in a separate email." };
 }
 
 // payments.amount, quotes.total and quotes.deposit_amount are all dollars (numeric(10,2)), so nothing is divided.
@@ -49,7 +59,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { job_id, payment_id } = (await req.json()) as ReceiptEmailRequest;
+    const { job_id, payment_id, files } = (await req.json()) as ReceiptEmailRequest;
 
     if (!job_id || !payment_id) {
       return new Response(
@@ -133,6 +143,7 @@ Deno.serve(async (req) => {
 
     const emailSubject = "Payment Received - Sentinel Aerial Inspections";
 
+    const filesMsg = filesMessage(files);
     const emailHtml = `
 <!DOCTYPE html>
 <html>
@@ -217,10 +228,10 @@ Deno.serve(async (req) => {
         <!-- Deliverables Message -->
         <div style="background-color: #f0fdf4; border-left: 4px solid #10b981; padding: 16px; margin: 0 0 28px 0; border-radius: 0 8px 8px 0;">
           <p style="color: #166534; margin: 0; line-height: 1.6; font-size: 14px; font-weight: 600;">
-            Your deliverables are being prepared.
+            ${filesMsg.head}
           </p>
           <p style="color: #166534; margin: 8px 0 0 0; line-height: 1.6; font-size: 14px;">
-            You will receive a separate email with download links once your files are ready for review.
+            ${filesMsg.text}
           </p>
         </div>
 
