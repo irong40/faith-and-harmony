@@ -391,6 +391,16 @@ Deno.test("governance-upload: the right secret uploads, a wrong or missing one d
     assertEquals(g.calls.length, 0);
   }
 });
+Deno.test("governance-upload: the go-live probe gives three different answers, so a curl with an empty body shows which secret the function holds", async () => {
+  // Adam's check in the record: POST {} with a secret. 403 = the secret is wrong, 400 = the secret is right (body refused, nothing written), 503 = no secret set.
+  const probe = (secret: string | undefined, configured: string | undefined) => {
+    const g = govDeps({ secret: configured });
+    return handleGovernanceUpload(req("https://x.test/fn", { body: {}, headers: secret === undefined ? {} : { "x-gov-secret": secret } }), g.deps).then((r) => ({ status: r.status, calls: g.calls.length }));
+  };
+  assertEquals(await probe("old-value", SECRET), { status: 403, calls: 0 });
+  assertEquals(await probe(SECRET, SECRET), { status: 400, calls: 0 });
+  assertEquals(await probe(SECRET, undefined), { status: 503, calls: 0 });
+});
 Deno.test("governance-upload: a path cannot leave the governance folder, and only PDFs", async () => {
   for (const path of ["../x.pdf", "/abs.pdf", "a//b.pdf", "a/../../b.pdf", "a/./b.pdf", "a b.pdf", "a/b.txt", "a\\b.pdf", "x".repeat(201) + ".pdf", "", 5]) {
     const g = govDeps();
