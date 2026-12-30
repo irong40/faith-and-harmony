@@ -748,8 +748,11 @@ Deno.test("held alert: while the first alert is failing to save, later held requ
     await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0); // fails
     assertEquals(heldAlerts(m).length, 0);
     // Five more held requests arrive in the same hour: the first of them saves the alert, the rest are duplicates.
+    const logs: string[] = [];
+    console.error = (...a: unknown[]) => void logs.push(a.join(" "));
     for (let i = 1; i <= 5; i++) await alertHeld(m.db, "submit-message", "overall", "/admin/messages", MSGS, T0 + i * 1000);
     assertEquals(heldAlerts(m).length, 1);
+    assertEquals(logs.length, 0); // a duplicate is "already sent", not an error to log
     // Failing while others are concurrent: all six asked at once, the first insert fails.
     const c = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
     await Promise.all([0, 1, 2, 3, 4, 5].map(() => alertHeld(c.db, "submit-message", "sender", "/admin/messages", MSGS, T0)));
