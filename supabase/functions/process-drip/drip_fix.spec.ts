@@ -84,6 +84,7 @@ function setup(rows: Row[], opts: { skipFails?: boolean; sendNull?: boolean; sen
   const { db, ops } = fakeDb((q) => {
     if (q.table === 'scheduled_emails' && q.op === 'select') return { data: rows };
     if (q.table === 'brands') return { data: brandRow };
+    if (q.table === 'email_suppressions' && q.op === 'select') return { data: { token: 'tok-fix', suppressed_at: null } };
     if (q.table === 'email_tracking' && q.op === 'insert') return { data: { id: 'trk-1', tracking_id: 'tid-1' } };
     if (q.table === 'scheduled_emails' && q.op === 'update') {
       if (opts.skipFails && q.payload?.status === 'skipped') return { error: { message: 'db down' } };
@@ -547,7 +548,10 @@ for (const [seq, step] of ALL_KEYS) {
         };
         const live = liveGetTemplate(seq, step, ctx, brand)!;
         const now = getTemplate(seq, step, ctx, brand)!;
-        assertEquals(now.subject, live.subject, `${name} / ${address}`);
+        // The one deliberate change: with no site, step 2's subject no longer reads
+        // "your listing photos deliverables" (see templates.spec: subject for every job type).
+        const expectedSubject = seq === 'post_delivery' && step === 2 && address === '' ? 'How did we do on your listing photos?' : live.subject;
+        assertEquals(now.subject, expectedSubject, `${name} / ${address}`);
         assertEquals(decodeEntities(now.html), live.html, `${name} / ${address}`);
         compared++;
       }

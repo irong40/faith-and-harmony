@@ -52,12 +52,53 @@ const corsHeaders: Record<string, string> = {
 export const BATCH_LIMIT = 20;
 
 /**
- * A row that fails to send is tried again on the next run, up to this many failed
- * attempts in all (runs are two hours apart in business hours). After that it is closed
- * as skipped with a reason, so a row that always fails cannot sit in the batch forever
- * (BATCH_LIMIT rows that always fail would block all other mail).
+ * Retry rules. A bad day must never close real mail for good.
+ *
+ * - A failure that would hit every row (Resend down, the sending domain refused, a key,
+ *   a rate limit, a database error, the opt-out list unreadable) is never counted
+ *   against a row. The row is put back to pending and waits, however long that takes.
+ * - A refused send is counted against its row only when something else was mailed
+ *   successfully in the same run (proof the service works, so this row is the problem)
+ *   and the error is not of a kind that hits everyone. A template that throws for one
+ *   row is counted at once.
+ * - A row is closed (skipped, with a reason that starts "Send failed" so the office
+ *   watchdog sees it) only after MAX_ATTEMPTS counted failures AND at least
+ *   MIN_GIVE_UP_MS since the first counted one.
+ * - Rows that failed go to the back of the queue (last_failed_at), so 20 bad rows
+ *   cannot keep the good ones out of the batch.
  */
 export const MAX_ATTEMPTS = 5;
+export const MIN_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Marker the tracking row body starts with; the database only allows an empty lead for it. */
+export const TRACKING_BODY_MARKER = '[drip-v2]';
+
+/**
+ * A mail whose wording is tied to the date ("about a week since", "about a month since")
+ * is not sent once it is this many days past its due time: it is closed with a visible
+ * reason instead. Keyed by sequence type, then step.
+ */
+export const MAX_LATE_DAYS: Record<string, Record<number, number>> = {
+  post_delivery: { 2: 3, 4: 10 },
+};
+
+/** Cold outreach and the promotional post-delivery steps get the opt-out gate and link. */
+export const MARKETING_SEQUENCES = new Set(['outreach_drip', 'outreach_construction']);
+/**
+ * Post-delivery step 2 asks how the job went and step 4 offers another flight. Both are
+ * sent only to addresses that have not opted out, and carry an unsubscribe link.
+ */
+export const MARKETING_STEPS: Record<string, number[]> = { post_delivery: [2, 4] };
+
+export function isMarketingSend(sequenceType: string, step: number): boolean {
+  return MARKETING_SEQUENCES.has(sequenceType) || (MARKETING_STEPS[sequenceType] ?? []).includes(step);
+}
+
+/** One key per address: the suppression table is keyed by the plain text address. */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
 
 /** One line, at most 150 characters, safe to store as a reason. */
 function reasonText(value: unknown): string {
@@ -65,32 +106,87 @@ function reasonText(value: unknown): string {
   return subjectLine(raw).slice(0, 150);
 }
 
+/** The database says a column this function writes is not there yet (migration not applied). */
+function isMissingColumn(err: { message?: string } | null | undefined): boolean {
+  const m = String(err?.message ?? '');
+  return /(attempt_count|first_failed_at|last_failed_at|closed_at)/.test(m) &&
+    /(does not exist|schema cache|could not find)/i.test(m);
+}
+
+/** Resend errors that say nothing about one row: they would hit every mail. */
+export function isSystemicSendError(err: { message?: string; name?: string; statusCode?: number } | null | undefined): boolean {
+  if (!err) return true;
+  const code = Number(err.statusCode);
+  if (code === 401 || code === 403 || code === 429 || code >= 500) return true;
+  const text = `${err.name ?? ''} ${err.message ?? ''}`;
+  return /(rate.?limit|quota|api.?key|domain|not verified|unauthori[sz]ed|forbidden|application_error|internal_server|security_error|timeout|network|fetch failed|service unavailable)/i.test(text);
+}
+
+interface DueRow { id: string; attempt_count?: unknown; first_failed_at?: unknown; scheduled_for?: unknown }
+
 /**
- * Count one failed attempt on a due row. Below MAX_ATTEMPTS the row goes back to pending
- * (live behaviour), with the count and the last error. At MAX_ATTEMPTS it is closed as
- * skipped with a reason. `from` is the status the row has now: 'sent' after the claim,
- * 'pending' before it. If the table has no attempt_count column yet (this function
- * deployed before the migration), the update is repeated without it, which is exactly
- * what the previous version did. Returns the error text when the row could not be updated.
+ * Update a due row. If the database does not have the new columns yet, repeat the write
+ * without them (the old behaviour); any other error is returned to the caller, never hidden.
  */
-async function recordFailure(
+async function writeRow(
   db: Db,
-  row: { id: string; attempt_count?: unknown },
+  id: string,
   from: 'pending' | 'sent',
-  error: unknown,
-): Promise<{ gaveUp: boolean; updateError: string | null }> {
-  const attempts = (Number(row.attempt_count) || 0) + 1;
-  const gaveUp = attempts >= MAX_ATTEMPTS;
-  const reason = reasonText(error);
-  const base: Record<string, unknown> = gaveUp
-    ? { status: 'skipped', skip_reason: `Gave up after ${attempts} failed attempts. Last error: ${reason}` }
-    : { status: 'pending', skip_reason: `Send failed (will retry, attempt ${attempts} of ${MAX_ATTEMPTS}): ${reason}` };
-  if (from === 'sent') Object.assign(base, { sent_at: null, email_tracking_id: null });
+  core: Record<string, unknown>,
+  extra: Record<string, unknown>,
+): Promise<string | null> {
   const write = (payload: Record<string, unknown>) =>
-    db.from('scheduled_emails').update(payload).eq('id', row.id).eq('status', from);
-  let { error: updateError } = await write({ ...base, attempt_count: attempts });
-  if (updateError) ({ error: updateError } = await write(base));
-  return { gaveUp, updateError: updateError ? String(updateError.message ?? updateError) : null };
+    db.from('scheduled_emails').update(payload).eq('id', id).eq('status', from);
+  let { error } = await write({ ...core, ...extra });
+  if (error && isMissingColumn(error)) ({ error } = await write(core));
+  return error ? String(error.message ?? error) : null;
+}
+
+/**
+ * Put a row back to pending without counting anything against it. `from` is the status it
+ * has now ('sent' after the claim, 'pending' before it). Returns an error text if the row
+ * could not be updated.
+ */
+async function holdRow(db: Db, row: DueRow, from: 'pending' | 'sent', reason: string, now: Date): Promise<string | null> {
+  const core: Record<string, unknown> = { status: 'pending', skip_reason: `Send failed (will retry): ${reasonText(reason)}` };
+  if (from === 'sent') Object.assign(core, { sent_at: null, email_tracking_id: null });
+  return await writeRow(db, row.id, from, core, { last_failed_at: now.toISOString() });
+}
+
+/**
+ * Count one failure against a row that is pending now. Closes it only after MAX_ATTEMPTS
+ * counted failures spread over at least MIN_GIVE_UP_MS. Returns whether it closed, and an
+ * error text if the update failed.
+ */
+async function countFailure(db: Db, row: DueRow, error: unknown, now: Date): Promise<{ closed: boolean; error: string | null }> {
+  const attempts = (Number(row.attempt_count) || 0) + 1;
+  const firstIso = typeof row.first_failed_at === 'string' && row.first_failed_at ? row.first_failed_at : now.toISOString();
+  const age = now.getTime() - Date.parse(firstIso);
+  const closed = attempts >= MAX_ATTEMPTS && age >= MIN_GIVE_UP_MS;
+  const reason = reasonText(error);
+  const counters = { attempt_count: attempts, first_failed_at: firstIso, last_failed_at: now.toISOString() };
+  if (closed) {
+    const days = Math.max(1, Math.floor(age / DAY_MS));
+    const core = { status: 'skipped', skip_reason: `Send failed, gave up after ${attempts} attempts over ${days} days. Last error: ${reason}` };
+    // Without the new columns the age cannot be known, so the row is not closed.
+    const err = await writeRow(db, row.id, 'pending', core, { ...counters, closed_at: now.toISOString() });
+    return { closed: true, error: err };
+  }
+  const core = { skip_reason: `Send failed (will retry, attempt ${attempts} of ${MAX_ATTEMPTS}): ${reason}` };
+  const err = await writeRow(db, row.id, 'pending', core, counters);
+  return { closed: false, error: err };
+}
+
+/** A post_delivery row too late for its wording, or null. */
+export function lateReason(sequenceType: string, step: number, scheduledFor: unknown, now: Date): string | null {
+  const limit = MAX_LATE_DAYS[sequenceType]?.[step];
+  if (limit === undefined) return null;
+  const due = Date.parse(String(scheduledFor ?? ''));
+  if (!Number.isFinite(due)) return null;
+  const lateDays = Math.floor((now.getTime() - due) / DAY_MS);
+  return lateDays > limit
+    ? `Send failed, too late to send: due ${lateDays} days ago, wording no longer fits (limit ${limit} days)`
+    : null;
 }
 
 /** Cold outreach sequences: stop when the lead converts or says not interested. */
@@ -157,14 +253,20 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
     const supabase = deps.db;
     const send = deps.send;
 
-    // Fetch due emails
-    const { data: dueEmails, error: fetchError } = await supabase
-      .from('scheduled_emails')
-      .select('*')
-      .eq('status', 'pending')
-      .lte('scheduled_for', deps.now().toISOString())
-      .order('scheduled_for', { ascending: true })
-      .limit(BATCH_LIMIT);
+    // Fetch due emails. Rows that failed most recently go last (last_failed_at), so a few bad
+    // rows cannot keep the others out of the batch. Before the migration the column is not
+    // there; the fetch then falls back to the plain due-date order.
+    const fetchDue = (withFailOrder: boolean) => {
+      let q = supabase
+        .from('scheduled_emails')
+        .select('*')
+        .eq('status', 'pending')
+        .lte('scheduled_for', deps.now().toISOString());
+      if (withFailOrder) q = q.order('last_failed_at', { ascending: true, nullsFirst: true });
+      return q.order('scheduled_for', { ascending: true }).limit(BATCH_LIMIT);
+    };
+    let { data: dueEmails, error: fetchError } = await fetchDue(true);
+    if (fetchError && isMissingColumn(fetchError)) ({ data: dueEmails, error: fetchError } = await fetchDue(false));
 
     if (fetchError) {
       console.error('Failed to fetch due emails:', fetchError);
@@ -203,9 +305,11 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
     // Sequences that are commercial marketing mail. These MUST carry a working
     // opt-out link and must honor the suppression list. Transactional sequences
     // (post-delivery service mail to a paying client) are not marketing.
-    const MARKETING_SEQUENCES = new Set(['outreach_drip', 'outreach_construction']);
 
     const results = { sent: 0, skipped: 0, failed: 0, errors: [] as string[] };
+    // Refused sends that may be this row's own fault; counted after the loop if the run mailed anything.
+    const deferred: Array<{ row: DueRow; error: { message?: string; name?: string; statusCode?: number } }> = [];
+    const now = deps.now();
 
     for (const email of dueEmails) {
       try {
@@ -226,6 +330,22 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
             results.errors.push(`Bad recipient on ${email.id}; could not mark it skipped`);
           } else {
             console.error(`Skipped ${email.id}: ${BAD_RECIPIENT_REASON}`);
+            results.skipped++;
+          }
+          continue;
+        }
+
+        // Wording tied to a date ("about a week since") must not go out weeks late, for
+        // example after a long outage. Close it with a reason the office watchdog shows.
+        const tooLate = lateReason(email.sequence_type, email.sequence_step, email.scheduled_for, now);
+        if (tooLate) {
+          const err = await writeRow(supabase, email.id, 'pending',
+            { status: 'skipped', skip_reason: tooLate }, { closed_at: now.toISOString() });
+          if (err) {
+            results.failed++;
+            results.errors.push(`Too-late row ${email.id} could not be closed: ${err}`);
+          } else {
+            console.error(`Closed ${email.id}: ${tooLate}`);
             results.skipped++;
           }
           continue;
@@ -268,7 +388,8 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
         // commercial email, and a marketing send must carry an opt-out link, so
         // both are resolved from the same row before anything is built.
         let unsubscribeUrl: string | undefined;
-        const isMarketing = MARKETING_SEQUENCES.has(email.sequence_type);
+        const isMarketing = isMarketingSend(email.sequence_type, email.sequence_step);
+        const optOutKey = normalizeEmail(String(email.recipient_email));
 
         if (isMarketing) {
           // Upsert gives this address a stable token on first contact and
@@ -276,7 +397,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           const { error: upsertError } = await supabase
             .from('email_suppressions')
             .upsert(
-              { email: email.recipient_email, source: `drip:${email.sequence_type}` },
+              { email: optOutKey, source: `drip:${email.sequence_type}` },
               { onConflict: 'email', ignoreDuplicates: true },
             );
 
@@ -287,7 +408,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           const { data: suppression, error: suppressionError } = await supabase
             .from('email_suppressions')
             .select('token, suppressed_at')
-            .eq('email', email.recipient_email)
+            .eq('email', optOutKey)
             .maybeSingle();
 
           // Fail CLOSED. If the opt-out state cannot be read, or no token
@@ -298,11 +419,10 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
               `Opt-out state unreadable for ${email.id} (${email.recipient_email}) — holding, not sending:`,
               suppressionError,
             );
-            const held = await recordFailure(supabase, email, 'pending', 'Opt-out state unreadable');
+            // A database fault hits every row: hold, never count against this row.
+            await holdRow(supabase, email, 'pending', 'Opt-out state unreadable', now);
             results.failed++;
-            results.errors.push(
-              `Opt-out state unreadable for ${email.recipient_email}; ${held.gaveUp ? 'closed after repeated failures' : 'held as pending'}`,
-            );
+            results.errors.push('Opt-out state unreadable; held as pending');
             continue;
           }
 
@@ -320,7 +440,14 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
             `${supabaseUrl}/functions/v1/email-unsubscribe?t=${suppression.token}`;
         }
 
-        const brandForSend: BrandConfig = { ...brand, unsubscribeUrl };
+        const brandForSend: BrandConfig = {
+          ...brand,
+          unsubscribeUrl,
+          // A paying client's mail says why they got it; cold outreach keeps its own line.
+          ...(unsubscribeUrl && !MARKETING_SEQUENCES.has(email.sequence_type)
+            ? { unsubscribeNote: 'You received this because we recently delivered work for you.' }
+            : {}),
+        };
 
         // Resolve template
         const templateCtx: TemplateContext = {
@@ -330,7 +457,17 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           context: email.context || {},
         };
 
-        const template = getTemplate(email.sequence_type, email.sequence_step, templateCtx, brandForSend);
+        let template;
+        try {
+          template = getTemplate(email.sequence_type, email.sequence_step, templateCtx, brandForSend);
+        } catch (templateErr) {
+          // Deterministic and specific to this row: counted at once.
+          console.error(`Template failed for ${email.id}:`, templateErr instanceof Error ? templateErr.message : 'error');
+          const c = await countFailure(supabase, email, 'Template could not be built', now);
+          results.failed++;
+          results.errors.push(c.error ? `Template row ${email.id}: ${c.error}` : 'Template could not be built');
+          continue;
+        }
         if (!template) {
           await supabase
             .from('scheduled_emails')
@@ -347,7 +484,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
             lead_id: email.lead_id,
             recipient_email: email.recipient_email,
             subject: template.subject,
-            body: `[drip] ${email.sequence_type} step ${email.sequence_step}`,
+            body: `${TRACKING_BODY_MARKER} ${email.sequence_type} step ${email.sequence_step}`,
             status: 'sending',
           })
           .select('id, tracking_id')
@@ -355,7 +492,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
 
         if (trackingError) {
           console.error(`Tracking record failed for ${email.id}:`, trackingError);
-          await recordFailure(supabase, email, 'pending', `Tracking: ${trackingError.message}`);
+          await holdRow(supabase, email, 'pending', 'Tracking record could not be saved', now);
           results.failed++;
           results.errors.push(`Tracking: ${trackingError.message}`);
           continue;
@@ -386,7 +523,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
             .from('email_tracking')
             .update({ status: 'failed', error_message: `Claim failed: ${claimError.message}` })
             .eq('id', trackingRecord.id);
-          await recordFailure(supabase, email, 'pending', `Claim: ${claimError.message}`);
+          await holdRow(supabase, email, 'pending', 'Claim could not be saved', now);
           results.failed++;
           results.errors.push(`Claim: ${claimError.message}`);
           continue;
@@ -424,8 +561,10 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           // unverified sending domain) retries on the next run instead of being
           // permanently lost. Only genuine skips (lead converted, no template)
           // are marked terminal 'skipped' above. The error is recorded for visibility.
-          const reverted = await recordFailure(supabase, email, 'sent', emailError.message);
-          const revertError = reverted.updateError ? { message: reverted.updateError } : null;
+          // Not counted yet: whether it is this row's fault is decided after the run.
+          const revertErrorText = await holdRow(supabase, email, 'sent', emailError.message, now);
+          const revertError = revertErrorText ? { message: revertErrorText } : null;
+          if (!revertError && !isSystemicSendError(emailError)) deferred.push({ row: email, error: emailError });
 
           if (revertError) {
             // Row is stuck 'sent' without a delivered email — fail loud so it
@@ -485,10 +624,21 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
 
       } catch (emailErr) {
         console.error(`Error processing email ${email.id}:`, emailErr);
-        // Still pending (an error before the claim): count it. A row already claimed is 'sent' and is left alone.
-        await recordFailure(supabase, email, 'pending', emailErr).catch(() => undefined);
+        // An unexpected error says nothing certain about this row: hold it, do not count it.
+        // (A row already claimed is 'sent' and the update, filtered on pending, leaves it alone.)
+        await holdRow(supabase, email, 'pending', 'Unexpected error', now).catch(() => undefined);
         results.failed++;
         results.errors.push(emailErr instanceof Error ? emailErr.message : 'Unknown error');
+      }
+    }
+
+    // Count refused sends against their rows only when this run mailed something: then the
+    // service works and the refused row is the problem. In an all-failed run nothing is counted.
+    if (results.sent > 0) {
+      for (const { row, error } of deferred) {
+        const c = await countFailure(supabase, row, error.message ?? 'Send refused', now);
+        if (c.error) results.errors.push(`Attempt count for ${row.id} not saved: ${c.error}`);
+        if (c.closed && !c.error) console.error(`Closed ${row.id} after repeated send failures`);
       }
     }
 

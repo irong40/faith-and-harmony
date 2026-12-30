@@ -3904,10 +3904,13 @@ export type Database = {
       scheduled_emails: {
         Row: {
           attempt_count: number
+          closed_at: string | null
           context: Json | null
           created_at: string
           email_tracking_id: string | null
+          first_failed_at: string | null
           id: string
+          last_failed_at: string | null
           lead_id: string | null
           recipient_email: string
           recipient_name: string | null
@@ -3920,10 +3923,13 @@ export type Database = {
         }
         Insert: {
           attempt_count?: number
+          closed_at?: string | null
           context?: Json | null
           created_at?: string
           email_tracking_id?: string | null
+          first_failed_at?: string | null
           id?: string
+          last_failed_at?: string | null
           lead_id?: string | null
           recipient_email: string
           recipient_name?: string | null
@@ -3936,10 +3942,13 @@ export type Database = {
         }
         Update: {
           attempt_count?: number
+          closed_at?: string | null
           context?: Json | null
           created_at?: string
           email_tracking_id?: string | null
+          first_failed_at?: string | null
           id?: string
+          last_failed_at?: string | null
           lead_id?: string | null
           recipient_email?: string
           recipient_name?: string | null

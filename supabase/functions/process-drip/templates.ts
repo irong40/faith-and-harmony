@@ -22,6 +22,8 @@ export type BrandConfig = {
    *  When absent the footer renders without an unsubscribe line, which is correct
    *  for transactional mail and not permitted for marketing mail. */
   unsubscribeUrl?: string;
+  /** Why the recipient got the mail, shown before the unsubscribe link. Cold outreach wording if absent. */
+  unsubscribeNote?: string;
 };
 
 export type TemplateContext = {
@@ -66,7 +68,7 @@ export function wrap(brand: BrandConfig, bodyHtml: string): string {
               <a href="https://${brand.website}" style="color:${brand.sky};text-decoration:none;">${brand.website}</a>
             </p>
             <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">${brand.companyName} &bull; ${brand.postalAddress}</p>
-            ${brand.unsubscribeUrl ? `<p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">You received this because we think our aerial work may be useful to your business. <a href="${brand.unsubscribeUrl}" style="color:#6b7280;text-decoration:underline;">Unsubscribe</a> and we will not email you again.</p>` : ''}
+            ${brand.unsubscribeUrl ? `<p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">${brand.unsubscribeNote ?? 'You received this because we think our aerial work may be useful to your business.'} <a href="${brand.unsubscribeUrl}" style="color:#6b7280;text-decoration:underline;">Unsubscribe</a> and we will not email you again.</p>` : ''}
           </td>
         </tr>
       </table>
@@ -370,7 +372,7 @@ function postDelivery2(ctx: TemplateContext, brand: BrandConfig): TemplateResult
   const onDate = deliveryDate ? ` on ${deliveryDate}` : '';
 
   return {
-    subject: site ? `How did we do at ${site}?` : `Quick question about your ${jobLabel} deliverables`,
+    subject: site ? `How did we do at ${site}?` : `How did we do on your ${jobLabel}?`,
     html: wrap(brand, `
       ${p(`Hi ${firstName},`)}
       ${p(`It has been about a week since we delivered your ${jobLabel}${forSite}${onDate}, and I wanted to check in personally.`)}
