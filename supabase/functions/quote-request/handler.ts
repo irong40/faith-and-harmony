@@ -1,6 +1,6 @@
 // deno-lint-ignore-file no-explicit-any
-import { corsHeaders, subjectLine } from "../_shared/mail.ts";
-import { requestAddress, takeRateLimit } from "../_shared/rate_limit.ts";
+import { corsHeaders, inboxKey, isMailableAddress, subjectLine } from "../_shared/mail.ts";
+import { admitSubmission, alertHeld, requestAddress, takeRateLimit } from "../_shared/rate_limit.ts";
 
 export interface QuoteRequestDeps {
   db: any;
@@ -11,20 +11,24 @@ export interface QuoteRequestDeps {
   serviceKey: string;
 }
 
-/** Public form: bounded input, and how often one sender, one address and everyone may submit. */
+/**
+ * Public form: bounded input, and how often one inbox, one network address (an IPv6 counts by
+ * its /64) and everyone may submit. Only the caller's own network address can be refused, and
+ * nothing is saved for a refused call. The per-inbox and overall caps never stop a save: the
+ * request is saved and the mail for it is held, and the team is told (see admitSubmission).
+ */
 export const LIMITS = {
   text: 200,
   email: 254,
   description: 8000,
   perSender: 5,
-  perAddress: 10,
+  perAddress: 20,
   overall: 120,
   windowSeconds: 3600,
   /** One address gets at most this many automatic replies a day; shared with quote-confirmation-email. */
   repliesPerRecipient: 2,
   replyWindowSeconds: 86400,
 };
-const EMAIL = /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/;
 
 // OPORD drafting is handled by the LOCAL pull poller (opord_intake.py watch),
 // which polls quote_requests for web-form leads and drafts proposals — so this
@@ -39,6 +43,8 @@ const clean = (v: unknown): string | null => {
   const s = (v ?? "").toString().trim();
   return s ? s : null;
 };
+/** A tracking tag is stored cut to the same length as the other short fields, never refused: a lead with a long tag is still a lead. */
+const tag = (v: unknown): string | null => clean(v)?.slice(0, LIMITS.text) ?? null;
 
 export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): Promise<Response> {
   if (req.method === "OPTIONS") {
@@ -92,7 +98,7 @@ export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): 
     // Bounded input: a public form must not store or mail unbounded text.
     const tooLong = [name, phone, company, location, jobType, source].some((v) => v !== null && v.length > LIMITS.text) ||
       email.length > LIMITS.email || description.length > LIMITS.description;
-    if (tooLong || !EMAIL.test(email)) {
+    if (tooLong || !isMailableAddress(email)) {
       return new Response(
         JSON.stringify({ error: "A field is too long or the email address is not valid" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -103,21 +109,21 @@ export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): 
     // lead because the counter is down, so an unreadable counter lets the request through
     // (the confirmation mail has its own limits that fail closed).
     const supabase = deps.db;
-    const ip = requestAddress(req);
-    const gates: Array<[string, string, number]> = [["sender", email.toLowerCase(), LIMITS.perSender]];
-    if (ip) gates.push(["address", ip, LIMITS.perAddress]);
-    gates.push(["overall", "all", LIMITS.overall]);
-    for (const [bucket, key, max] of gates) {
-      const got = await takeRateLimit(supabase, `quote-request:${bucket}`, key, max, LIMITS.windowSeconds);
-      if (got === "limited") {
-        return new Response(
-          JSON.stringify({ error: "Too many requests. Please call us or try again later." }),
-          { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json", "Retry-After": String(LIMITS.windowSeconds) } }
-        );
-      }
-      if (got === "error") console.error("quote-request: limiter unreadable, letting the request through");
+    const admit = await admitSubmission(
+      supabase,
+      "quote-request",
+      { address: requestAddress(req), inbox: inboxKey(email) },
+      { perAddress: LIMITS.perAddress, overall: LIMITS.overall, perSender: LIMITS.perSender, windowSeconds: LIMITS.windowSeconds },
+    );
+    if (admit.refuse) {
+      return new Response(
+        JSON.stringify({ error: "Too many requests. Please call us or try again later." }),
+        { status: 429, headers: { ...corsHeaders, "Content-Type": "application/json", "Retry-After": String(LIMITS.windowSeconds) } }
+      );
     }
-
+    if (admit.unreadable) console.error("quote-request: limiter unreadable, letting the request through");
+    // Past the overall or per-inbox cap the request is still saved; only the mail is held.
+    const held = admit.heldBy !== null;
     // ── Persist the lead (service role bypasses RLS) ────────────────────────
     const { data: quoteRow, error: dbError } = await supabase
       .from("quote_requests")
@@ -132,11 +138,11 @@ export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): 
         source,
         status: "new",
         brand_slug: brandSlug,
-        utm_source: clean(body.utm_source),
-        utm_medium: clean(body.utm_medium),
-        utm_campaign: clean(body.utm_campaign),
-        utm_content: clean(body.utm_content),
-        utm_term: clean(body.utm_term),
+        utm_source: tag(body.utm_source),
+        utm_medium: tag(body.utm_medium),
+        utm_campaign: tag(body.utm_campaign),
+        utm_content: tag(body.utm_content),
+        utm_term: tag(body.utm_term),
       })
       .select("id")
       .single();
@@ -151,8 +157,18 @@ export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): 
     // OPORD draft is generated asynchronously by the local pull poller
     // (opord_intake.py watch) from the saved raw_intake — nothing to forward here.
 
+    if (held && admit.heldBy) {
+      console.warn(`quote-request: held (${admit.heldBy} cap), mail not sent; saved: ${quoteRow ? "yes" : "no"}`);
+      await alertHeld(supabase, "quote-request", admit.heldBy, "/admin/quote-requests");
+    }
+
     // ── Notify the team (reply-to prospect) ─────────────────────────────────
-    if (deps.sendText) {
+    // teamMailed is true only when Resend accepted it. If the row is not saved either, nothing
+    // anywhere records this lead, and the visitor must be told it did not work.
+    let teamMailed = false;
+    if (held) {
+      // Mail held: the saved row and the hourly alert are the record.
+    } else if (deps.sendText) {
       const emailBody = `New quote request from the ${siteName} website.
 
 Name: ${name}${company ? ` (${company})` : ""}
@@ -168,7 +184,7 @@ ${quoteRow ? `\nQuote Request ID: ${quoteRow.id}` : ""}
 Reply directly to this email to respond to the prospect.`;
 
       try {
-        await deps.sendText({
+        const sent = await deps.sendText({
           from: `${isGeneral ? "Faith and Harmony LLC" : "Sentinel Aerial"} Inquiries <info@faithandharmonyllc.com>`,
           to: ["info@faithandharmonyllc.com"],
           cc: ["draopierce@faithandharmonyllc.com"],
@@ -176,7 +192,13 @@ Reply directly to this email to respond to the prospect.`;
           subject: subjectLine(`New Quote Request: ${jobType ?? "general"} from ${name}`),
           text: emailBody,
         });
-        console.log("Quote request email sent");
+        // The sender answers { error } when Resend refuses; it does not throw.
+        if (sent && sent.error) {
+          console.warn("Notification email refused by Resend (non-fatal)"); // Resend's text can quote the address, so it is not logged
+        } else {
+          teamMailed = true;
+          console.log("Quote request email sent");
+        }
       } catch (mailErr) {
         console.warn("Notification email failed (non-fatal):", mailErr instanceof Error ? mailErr.name : "unknown");
       }
@@ -184,9 +206,18 @@ Reply directly to this email to respond to the prospect.`;
       console.error("RESEND_API_KEY not configured");
     }
 
+    // Not saved and not mailed: no record of this lead exists. Say so; do not report success.
+    if (!quoteRow && !teamMailed) {
+      return new Response(
+        JSON.stringify({ error: "We could not record your request. Please call 757.843.8772 or email info@faithandharmonyllc.com." }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // ── In-app bell + prospect confirmation (existing behavior, non-fatal) ──
     if (quoteRow) {
-      const { error: notifError } = await supabase.from("notifications").insert({
+      // Held by the overall cap: the one hourly alert replaces a bell per request (a flood would bury the real ones).
+      const { error: notifError } = admit.heldBy === "overall" ? { error: null } : await supabase.from("notifications").insert({
         user_email: "info@faithandharmonyllc.com",
         type: "system", // notifications_type_check only allows message|ticket-update|system|voice_order
         title: `New web quote request from ${name}`,
@@ -196,11 +227,13 @@ Reply directly to this email to respond to the prospect.`;
       });
       if (notifError) console.error("Bell notification failed (non-fatal):", notifError.code);
 
-      if (isGeneral) {
+      if (held) {
+        // No automatic reply while held.
+      } else if (isGeneral) {
         // quote-confirmation-email is Sentinel branded, so general leads get
         // their own plain reply. It repeats nothing the visitor typed.
         const replyOk = deps.sendText &&
-          (await takeRateLimit(supabase, "quote-confirmation:recipient", email.toLowerCase(), LIMITS.repliesPerRecipient, LIMITS.replyWindowSeconds)) === "ok";
+          (await takeRateLimit(supabase, "quote-confirmation:recipient", inboxKey(email), LIMITS.repliesPerRecipient, LIMITS.replyWindowSeconds)) === "ok";
         if (replyOk && deps.sendText) {
           try {
             const sent = await deps.sendText({
@@ -218,7 +251,7 @@ Faith and Harmony LLC
 Chesapeake, Virginia
 faithandharmonyllc.com`,
             });
-            if (sent && sent.error) console.warn("General confirmation failed (non-fatal):", sent.error.message);
+            if (sent && sent.error) console.warn("General confirmation refused by Resend (non-fatal)");
           } catch (replyEx) {
             console.warn("General confirmation failed (non-fatal):", replyEx instanceof Error ? replyEx.name : "unknown");
           }

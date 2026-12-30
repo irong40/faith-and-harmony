@@ -11,7 +11,7 @@ import { assert, assertEquals, assertFalse, assertStringIncludes } from "https:/
 import type { Mail } from "./mail.ts";
 import { handleQuoteConfirmation, LIMITS as CONF, confirmationHtml } from "../quote-confirmation-email/handler.ts";
 import { handleQuoteRequest, LIMITS as QR } from "../quote-request/handler.ts";
-import { handleVapiRequest } from "../vapi-tool-handler/handler.ts";
+import { handleVapiRequest, readToolCall } from "../vapi-tool-handler/handler.ts";
 import { callerIsVapi, MAX_LOOKUPS_PER_REQUEST, MAX_TOOL_CALLS_PER_REQUEST } from "../vapi-tool-handler/guard.ts";
 import { handleParseOffer } from "../parse-marketplace-offer/handler.ts";
 
@@ -28,31 +28,56 @@ type Row = Record<string, any>;
 const req = (url: string, init: { body?: unknown; headers?: Record<string, string>; method?: string } = {}) =>
   new Request(url, { method: init.method ?? "POST", body: init.body === undefined ? undefined : JSON.stringify(init.body), headers: init.headers });
 
-/** A database with a shared limiter (like the real one) and simple tables. */
-function fakeDb(tables: Record<string, Row[]> = {}, opts: { counters?: Map<string, number>; limiterBroken?: boolean } = {}) {
+/**
+ * A database with a shared limiter (like the real one: take adds one, release gives one back, never
+ * below zero) and simple tables. A select returns only the columns it asked for, so code that forgets
+ * a column it needs fails here as it would on the real database.
+ */
+function fakeDb(
+  tables: Record<string, Row[]> = {},
+  opts: { counters?: Map<string, number>; limiterBroken?: boolean; limiterThrows?: boolean; releaseBroken?: boolean; insertFails?: boolean; brokenBucket?: string } = {},
+) {
   const counters = opts.counters ?? new Map<string, number>();
   const writes: Row[] = [];
+  const rpcLog: string[] = [];
   return {
     counters,
     writes,
+    rpcLog,
     db: {
       rpc: (name: string, a: Row) => {
-        if (name !== "take_rate_limit" || opts.limiterBroken) return Promise.resolve({ data: null, error: { message: "no function" } });
+        rpcLog.push(name);
+        if (opts.limiterThrows) return Promise.reject(new Error("network down"));
         const key = `${a.p_bucket}|${a.p_key}`;
+        if (name === "release_rate_limit") {
+          if (opts.releaseBroken) return Promise.resolve({ data: null, error: { message: "no function" } });
+          counters.set(key, Math.max((counters.get(key) ?? 0) - 1, 0));
+          return Promise.resolve({ data: null, error: null });
+        }
+        if (name !== "take_rate_limit" || opts.limiterBroken) return Promise.resolve({ data: null, error: { message: "no function" } });
+        if (opts.brokenBucket && String(a.p_bucket).includes(opts.brokenBucket)) return Promise.resolve({ data: null, error: { message: "boom" } });
         const n = (counters.get(key) ?? 0) + 1;
         counters.set(key, n);
         return Promise.resolve({ data: n <= a.p_max, error: null });
       },
       from(table: string) {
         const filters: [string, unknown][] = [];
-        let inserted = false;
+        let inserted = false, cols: string[] | null = null;
+        const project = (r: Row | undefined) => (r && cols ? Object.fromEntries(cols.map((c) => [c, r[c]])) : r);
         const hits = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => r[k] === v));
         const q: any = {
-          select: () => q,
+          select: (c?: string) => ((cols = c && c.trim() !== "*" ? c.split(",").map((x) => x.trim()) : null), q),
           eq: (k: string, v: unknown) => (filters.push([k, v]), q),
           insert: (row: Row) => ((inserted = true), writes.push({ table, ...row }), q),
-          single: () => Promise.resolve(inserted ? { data: { id: ID, ...(table === "zeitview_jobs" ? { source: "zeitview" } : {}) }, error: null } : { data: hits()[0] ?? null, error: null }),
-          maybeSingle: () => Promise.resolve({ data: hits()[0] ?? null, error: null }),
+          single: () =>
+            Promise.resolve(
+              inserted
+                ? opts.insertFails && table === "quote_requests"
+                  ? { data: null, error: { code: "23505" } }
+                  : { data: { id: ID, ...(table === "zeitview_jobs" ? { source: "zeitview" } : {}) }, error: null }
+                : { data: project(hits()[0]) ?? null, error: null },
+            ),
+          maybeSingle: () => Promise.resolve({ data: project(hits()[0]) ?? null, error: null }),
           then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(ok),
         };
         return q;
@@ -165,8 +190,148 @@ Deno.test("quote-confirmation-email: a broken counter refuses, and a refused mai
   assertFalse((await res.text()).includes("validation_error"));
 });
 
+const heldBells = (f: ReturnType<typeof fakeDb>) => f.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Requests are being held back"));
+const bucketCount = (f: ReturnType<typeof fakeDb>, bucket: string) => [...f.counters.entries()].filter(([k]) => k.startsWith(`${bucket}|`)).map(([, n]) => n);
+Deno.test("quote-confirmation-email: the mail carries the one-per-row idempotency key, the saved row's address, and logs no address", async () => {
+  const logs: string[] = [], orig = { log: console.log, error: console.error, warn: console.warn };
+  console.log = console.error = console.warn = (...a: unknown[]) => void logs.push(a.map((x) => String(x)).join(" "));
+  let t!: ReturnType<typeof confDeps>;
+  try {
+    t = confDeps({ quote_requests: [row({ email: "pat.o'brien@example.com" })] });
+    assertEquals((await handleQuoteConfirmation(conf(sentinelBody), t.deps)).status, 200);
+    // A refused send logs too, and Resend's text can quote the address.
+    await handleQuoteConfirmation(conf(sentinelBody), { ...confDeps({ quote_requests: [row()] }).deps, sendMail: () => Promise.reject(new Error("Resend refused the mail (422 validation_error: Invalid `to` field: customer@example.com)")) });
+  } finally {
+    Object.assign(console, orig);
+  }
+  assertEquals(t.mails[0].idempotencyKey, `quote-confirmation/${ID}`);
+  assertEquals(t.mails[0].to, "pat.o'brien@example.com"); // an apostrophe is a valid address
+  assert(logs.length > 0);
+  assertFalse(logs.join("\n").includes("@example.com"), "a log line holds an address");
+  assert(logs.some((l) => l.includes("Confirmation email refused: status 422")));
+});
+Deno.test("quote-confirmation-email: a failed send can be retried, a successful one is never sent twice", async () => {
+  const counters = new Map<string, number>();
+  const mails: Mail[] = [];
+  let fail = true;
+  const mk = () => ({
+    db: fakeDb({ quote_requests: [row()] }, { counters }).db,
+    now: () => NOW,
+    sendMail: (m: Mail) => (fail ? Promise.reject(new Error("Resend refused the mail (502)")) : (mails.push(m), Promise.resolve("mail-id"))),
+  });
+  const call = async () => { const r = await handleQuoteConfirmation(conf(sentinelBody), mk()); return [r.status, (await r.json()).sent]; };
+  assertEquals(await call(), [502, undefined]); // Resend fails
+  assertEquals(await call(), [502, undefined]); // and again: still a retry, not a silent "sent: false"
+  // Every count the failed sends took was given back, except the attempt count.
+  assertEquals(bucketCount({ counters } as any, "quote-confirmation:row"), [0]);
+  assertEquals(bucketCount({ counters } as any, "quote-confirmation:recipient"), [0]);
+  assertEquals(bucketCount({ counters } as any, "quote-confirmation:overall"), [0]);
+  fail = false;
+  assertEquals(await call(), [200, true]); // retried: sent
+  assertEquals(await call(), [200, false]); // a repeat: nothing more goes out
+  assertEquals(await call(), [200, false]);
+  assertEquals(mails.length, 1);
+});
+Deno.test("quote-confirmation-email: two calls at once for one row send one mail; a loop of failing retries ends", async () => {
+  const counters = new Map<string, number>();
+  const mails: Mail[] = [];
+  const slow = (m: Mail) => new Promise<string>((ok) => setTimeout(() => (mails.push(m), ok("id")), 10));
+  const dep = () => ({ db: fakeDb({ quote_requests: [row()] }, { counters }).db, now: () => NOW, sendMail: slow });
+  const both = await Promise.all([handleQuoteConfirmation(conf(sentinelBody), dep()), handleQuoteConfirmation(conf(sentinelBody), dep())]);
+  assertEquals(mails.length, 1);
+  assertEquals((await Promise.all(both.map((r) => r.json()))).map((b) => b.sent).sort(), [false, true]);
+  // Failing retries: the attempt count is never given back, so it stops after attemptsPerRow.
+  const c2 = new Map<string, number>();
+  const statuses: number[] = [];
+  for (let i = 0; i < CONF.attemptsPerRow + 2; i++) {
+    statuses.push((await handleQuoteConfirmation(conf(sentinelBody), { db: fakeDb({ quote_requests: [row()] }, { counters: c2 }).db, now: () => NOW, sendMail: () => Promise.reject(new Error("x")) })).status);
+  }
+  assertEquals(statuses, [502, 502, 502, 502, 502, 429, 429]);
+});
+Deno.test("quote-confirmation-email: plus-tagged spellings are one inbox for the 2-a-day limit; the mail goes to the address as typed", async () => {
+  const counters = new Map<string, number>();
+  const sent: string[] = [], got: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const id = `0000000${i}-0000-4000-8000-000000000000`;
+    const t = confDeps({ quote_requests: [row({ id, email: `victim+${i}@gmail.com` })] }, { counters });
+    got.push((await handleQuoteConfirmation(conf({ request_id: id }), t.deps)).status);
+    sent.push(...t.mails.map((m) => m.to));
+  }
+  assertEquals(got, [200, 200, 429, 429]);
+  assertEquals(sent, ["victim+0@gmail.com", "victim+1@gmail.com"]);
+});
+Deno.test("quote-confirmation-email: a held mail (inbox or overall cap) gives its row back for a later try, and tells the team once an hour", async () => {
+  const counters = new Map<string, number>();
+  // Overall cap: 60 go out, the next ones are held (429) and nothing is consumed by them.
+  const fs: ReturnType<typeof confDeps>[] = [];
+  for (let i = 0; i < CONF.overall + 3; i++) {
+    const id = `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    const t = confDeps({ quote_requests: [row({ id, email: `u${i}@example.com` })] }, { counters });
+    fs.push(t);
+    await handleQuoteConfirmation(conf({ request_id: id }), t.deps);
+  }
+  assertEquals(fs.filter((t) => t.mails.length).length, CONF.overall);
+  assertEquals(fs.flatMap((t) => heldBells(t.f)).length, 1); // one alert, not one per held request
+  const heldId = `${String(CONF.overall).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  assertEquals(counters.get(`quote-confirmation:row|${await sha(heldId)}`), 0); // the held row can still be confirmed later
+  assertEquals(counters.get(`quote-confirmation:recipient|${await sha(`u${CONF.overall}@example.com`)}`), 0);
+  assertEquals([...counters.entries()].find(([k]) => k.startsWith("quote-confirmation:overall|"))?.[1], CONF.overall); // refused calls were given back
+  // Inbox cap: the third spelling of one inbox is held, its row is free again.
+  const c2 = new Map<string, number>();
+  for (let i = 0; i < 3; i++) {
+    const id = `0000000${i}-1111-4000-8000-000000000000`;
+    const t = confDeps({ quote_requests: [row({ id, email: `same+${i}@example.com` })] }, { counters: c2 });
+    const res = await handleQuoteConfirmation(conf({ request_id: id }), t.deps);
+    assertEquals(res.status, i < 2 ? 200 : 429);
+    if (i === 2) assertEquals(heldBells(t.f).length, 1);
+  }
+});
+Deno.test("quote-confirmation-email: when a counter cannot be read part way through, the counts already taken are given back and nothing is sent", async () => {
+  for (const [bucket, taken] of [[":recipient", [":row"]], [":overall", [":row", ":recipient"]]] as const) {
+    const counters = new Map<string, number>();
+    const t = confDeps({ quote_requests: [row()] }, { counters, brokenBucket: bucket });
+    assertEquals((await handleQuoteConfirmation(conf(sentinelBody), t.deps)).status, 503, bucket);
+    assertEquals(t.mails.length, 0);
+    for (const b of taken) assertEquals(bucketCount({ counters } as any, `quote-confirmation${b}`), [0], `${bucket}: ${b} given back`);
+  }
+  // A count that cannot be given back is logged, so the team can see a row that is stuck.
+  const logs: string[] = [], orig = console.error;
+  console.error = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  try {
+    await handleQuoteConfirmation(conf(sentinelBody), { ...confDeps({ quote_requests: [row()] }, { releaseBroken: true }).deps, sendMail: () => Promise.reject(new Error("x")) });
+  } finally {
+    console.error = orig;
+  }
+  assert(logs.some((l) => l.includes("could not be given back")));
+});
+Deno.test("the caps are the stated ones, and a held alert points the team at the quote list", async () => {
+  assertEquals([QR.perSender, QR.perAddress, QR.overall, QR.windowSeconds, QR.repliesPerRecipient, QR.replyWindowSeconds], [5, 20, 120, 3600, 2, 86400]);
+  assertEquals([CONF.attemptsPerRow, CONF.perRow, CONF.rowWindow, CONF.perRecipient, CONF.recipientWindow, CONF.overall, CONF.overallWindow, CONF.maxAgeMs], [5, 1, 30 * 86400, 2, 86400, 60, 3600, 15 * 60_000]);
+  const counters = new Map<string, number>();
+  for (let i = 0; i < QR.perSender + 1; i++) await handleQuoteRequest(qr(formBody, `192.0.2.${i}`), qrDeps({ counters }).deps);
+  const t = qrDeps({ counters });
+  await handleQuoteRequest(qr({ ...formBody, email: "pat+9@example.com" }, "192.0.2.99"), t.deps);
+  const c = confDeps({ quote_requests: [row({ id: ID2, email: "x+1@example.com" })] }, { counters: new Map([[`quote-confirmation:overall|${await sha("all")}`, CONF.overall]]) });
+  await handleQuoteConfirmation(conf({ request_id: ID2 }), c.deps);
+  assertEquals(heldBells(c.f).map((w) => w.link), ["/admin/quote-requests"]);
+});
+async function sha(v: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+Deno.test("quote-confirmation-email: a counter call that throws refuses (503) and sends nothing; an address with an apostrophe is not refused", async () => {
+  const t = confDeps({ quote_requests: [row()] }, { limiterThrows: true });
+  assertEquals((await handleQuoteConfirmation(conf(sentinelBody), t.deps)).status, 503);
+  assertEquals(t.mails.length, 0);
+  for (const bad of ["a@example.com\r\nBcc: x@evil.test", "a@example.com,b@example.org", "<a@example.com>", "a b@example.com"]) {
+    const u = confDeps({ quote_requests: [row({ email: bad })] });
+    assertEquals((await handleQuoteConfirmation(conf(sentinelBody), u.deps)).status, 404, JSON.stringify(bad));
+    assertEquals(u.mails.length, 0);
+  }
+});
+
 // ============================================================== quote-request
-function qrDeps(opts: Parameters<typeof fakeDb>[1] = {}, noMail = false) {
+function qrDeps(opts: Parameters<typeof fakeDb>[1] = {}, noMail: boolean | "refuse" | "throw" = false) {
   const f = fakeDb({}, opts);
   const texts: Row[] = [], calls: Row[] = [];
   return {
@@ -175,7 +340,7 @@ function qrDeps(opts: Parameters<typeof fakeDb>[1] = {}, noMail = false) {
     calls,
     deps: {
       db: f.db,
-      sendText: noMail ? null : ((m: Row) => (texts.push(m), Promise.resolve({ error: null }))) as any,
+      sendText: noMail === true ? null : ((m: Row) => (texts.push(m), noMail === "throw" ? Promise.reject(new Error("boom")) : Promise.resolve({ error: noMail === "refuse" ? { message: "Resend refused the mail (422 invalid to pat@example.com)" } : null }))) as any,
       fetcher: ((url: string, init: RequestInit) => (calls.push({ url, auth: (init.headers as Row).Authorization, body: JSON.parse(String(init.body)) }), Promise.resolve(new Response("{}")))) as unknown as typeof fetch,
       supabaseUrl: "https://db.test",
       serviceKey: "service-key",
@@ -198,6 +363,37 @@ Deno.test("quote-request: the public form (no Authorization header) still saves,
   assertEquals(t.calls[0].auth, "Bearer service-key");
   assertEquals(t.calls[0].body, { request_id: ID }); // nothing the visitor typed
 });
+Deno.test("quote-request: the team mail keeps its cc, reply-to and sender name; the row keeps its brand and tracking tags; the bell keeps its type and link", async () => {
+  const sai = qrDeps();
+  await handleQuoteRequest(qr({ ...formBody, utm_source: "google", utm_medium: "cpc", utm_campaign: "roof", utm_content: "ad1", utm_term: "drone" }), sai.deps);
+  assertEquals(sai.texts[0].cc, ["draopierce@faithandharmonyllc.com"]);
+  assertEquals(sai.texts[0].reply_to, "pat@example.com");
+  assertEquals(sai.texts[0].from, "Sentinel Aerial Inquiries <info@faithandharmonyllc.com>");
+  assertEquals(sai.texts[0].subject, "New Quote Request: roof from Pat Smith");
+  const rowSai = sai.f.writes.find((w) => w.table === "quote_requests")!;
+  assertEquals([rowSai.brand_slug, rowSai.utm_source, rowSai.utm_medium, rowSai.utm_campaign, rowSai.utm_content, rowSai.utm_term], ["sai", "google", "cpc", "roof", "ad1", "drone"]);
+  const bell = sai.f.writes.find((w) => w.table === "notifications")!;
+  assertEquals([bell.type, bell.link, bell.user_email, bell.send_email], ["system", "/admin/quote-requests", "info@faithandharmonyllc.com", false]);
+  const fh = qrDeps();
+  await handleQuoteRequest(qr({ ...formBody, service_line: "web" }), fh.deps);
+  assertEquals(fh.f.writes.find((w) => w.table === "quote_requests")!.brand_slug, "fh");
+  assertStringIncludes(fh.texts[0].from, "Faith and Harmony LLC Inquiries");
+  assertEquals(fh.texts[1].to, ["pat@example.com"]); // the general reply to the visitor
+  assertEquals(fh.texts[1].reply_to, "info@faithandharmonyllc.com");
+});
+Deno.test("quote-request: tracking tags are cut to 200 characters, not refused; an apostrophe address is saved; a header-injection address is not", async () => {
+  const t = qrDeps();
+  const res = await handleQuoteRequest(qr({ ...formBody, email: "pat.o'brien@example.com", utm_source: "s".repeat(5000), utm_term: "t".repeat(QR.text + 1) }), t.deps);
+  assertEquals(res.status, 200);
+  const saved = t.f.writes.find((w) => w.table === "quote_requests")!;
+  assertEquals([saved.email, saved.utm_source.length, saved.utm_term.length], ["pat.o'brien@example.com", QR.text, QR.text]);
+  assertEquals(t.texts[0].reply_to, "pat.o'brien@example.com");
+  for (const bad of ["a@example.com\r\nBcc: x@evil.test", "a@example.com,b@example.org", "<a@example.com>", "a b@example.com"]) {
+    const u = qrDeps();
+    assertEquals((await handleQuoteRequest(qr({ ...formBody, email: bad }), u.deps)).status, 400, JSON.stringify(bad));
+    assertEquals([u.f.writes.length, u.texts.length, u.f.counters.size], [0, 0, 0]);
+  }
+});
 Deno.test("quote-request: a hostile body cannot carry text or an address into the confirmation mail", async () => {
   const t = qrDeps();
   await handleQuoteRequest(qr({ ...formBody, raw_intake: `${XSS} pay at evil.example`, message: XSS, full_name: XSS, email: VICTIM }), t.deps);
@@ -215,22 +411,123 @@ Deno.test("quote-request: the general (Faith and Harmony) reply is limited to 2 
   assertEquals(replies.length, 4);
   assertEquals(replies.reduce((a, b) => a + b, 0), QR.repliesPerRecipient);
 });
-Deno.test("quote-request: limits per sender, per address and overall; a down counter lets the lead through", async () => {
+const qrHeld = (t: ReturnType<typeof qrDeps>) => t.f.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Requests are being held back"));
+Deno.test("quote-request: only the caller's own network address is refused; a flood from elsewhere never stops a real customer's request being saved", async () => {
+  // One machine with a whole /64 sends 3x the address cap, each with a made-up address.
   let counters = new Map<string, number>();
-  for (let i = 0; i < QR.perSender; i++) assertEquals((await handleQuoteRequest(qr(formBody, `192.0.2.${i}`), qrDeps({ counters }).deps)).status, 200);
-  const over = await handleQuoteRequest(qr({ ...formBody, email: "PAT@example.com" }, "192.0.2.99"), qrDeps({ counters }).deps);
-  assertEquals(over.status, 429);
-  assertEquals(over.headers.get("Retry-After"), String(QR.windowSeconds));
+  let saved = 0, refused = 0;
+  for (let i = 0; i < QR.perAddress * 3; i++) {
+    const t = qrDeps({ counters });
+    const res = await handleQuoteRequest(qr({ ...formBody, email: `x${i}@example.com` }, `2001:db8:5:6:${i.toString(16)}::${i + 1}`), t.deps);
+    res.status === 200 ? saved++ : refused++;
+  }
+  assertEquals([saved, refused], [QR.perAddress, QR.perAddress * 2]);
+  // A real customer on another network is not affected, and saved.
+  const real = qrDeps({ counters });
+  assertEquals((await handleQuoteRequest(qr({ ...formBody, email: "real@example.com" }, "198.51.100.20"), real.deps)).status, 200);
+  assert(real.f.writes.some((w) => w.table === "quote_requests" && w.email === "real@example.com"));
+  assertEquals(real.texts.length >= 1, true);
+  // A refused call leaves no row, no mail, and no per-inbox counter.
+  const before = counters.size;
+  const refusedCall = qrDeps({ counters });
+  const r = await handleQuoteRequest(qr({ ...formBody, email: "new-one@example.com" }, "2001:db8:5:6:ffff::1"), refusedCall.deps);
+  assertEquals([r.status, r.headers.get("Retry-After"), refusedCall.f.writes.length, refusedCall.texts.length, counters.size], [429, String(QR.windowSeconds), 0, 0, before]);
+  // 1000 refused calls from one address leave a handful of counter rows.
   counters = new Map();
-  for (let i = 0; i < QR.perAddress; i++) assertEquals((await handleQuoteRequest(qr({ ...formBody, email: `a${i}@example.com` }, "192.0.2.1"), qrDeps({ counters }).deps)).status, 200);
-  assertEquals((await handleQuoteRequest(qr({ ...formBody, email: "a99@example.com" }, "192.0.2.1"), qrDeps({ counters }).deps)).status, 429);
-  counters = new Map();
-  let ok = 0, no = 0;
-  for (let i = 0; i < QR.overall + 3; i++) (await handleQuoteRequest(qr({ ...formBody, email: `o${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), qrDeps({ counters }).deps)).status === 200 ? ok++ : no++;
-  assertEquals([ok, no], [QR.overall, 3]);
-  const down = qrDeps({ limiterBroken: true });
-  assertEquals((await handleQuoteRequest(qr(formBody), down.deps)).status, 200);
-  assert(down.f.writes.some((w) => w.table === "quote_requests"));
+  for (let i = 0; i < 1000; i++) await handleQuoteRequest(qr({ ...formBody, email: `made-up-${i}@example.com` }, "192.0.2.9"), qrDeps({ counters }).deps);
+  assert(counters.size <= QR.perAddress + 3, `${counters.size} counter rows`);
+});
+Deno.test("quote-request: five requests typed with a customer's address do not stop that customer's own request being saved", async () => {
+  const counters = new Map<string, number>();
+  for (let i = 0; i < QR.perSender; i++) await handleQuoteRequest(qr(formBody, `192.0.2.${i}`), qrDeps({ counters }).deps);
+  const t = qrDeps({ counters });
+  const res = await handleQuoteRequest(qr(formBody, "198.51.100.44"), t.deps); // the real Pat, from home
+  assertEquals(res.status, 200);
+  assert(t.f.writes.some((w) => w.table === "quote_requests" && w.email === "pat@example.com")); // saved
+  assertEquals(t.texts.length, 0); // no mail for it
+  assertEquals(t.calls.length, 0); // and no confirmation call
+  assertEquals(qrHeld(t).length, 1); // the team is told
+  assert(t.f.writes.some((w) => w.table === "notifications" && w.type === "system" && w.link === "/admin/quote-requests" && String(w.title).startsWith("New web quote request"))); // its own bell still rings
+  // Plus-tagged spellings are one inbox.
+  const c2 = new Map<string, number>();
+  for (let i = 0; i < QR.perSender; i++) await handleQuoteRequest(qr({ ...formBody, email: `pat+${i}@example.com` }, `192.0.2.${i}`), qrDeps({ counters: c2 }).deps);
+  const plus = qrDeps({ counters: c2 });
+  await handleQuoteRequest(qr({ ...formBody, email: "pat+zz@example.com" }, "198.51.100.45"), plus.deps);
+  assertEquals(plus.texts.length, 0);
+});
+Deno.test("quote-request: past the overall cap every request is still saved and logged, the mail is held, and the team gets one alert an hour", async () => {
+  const counters = new Map<string, number>();
+  const logs: string[] = [], orig = console.warn;
+  console.warn = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  const all: ReturnType<typeof qrDeps>[] = [];
+  try {
+    for (let i = 0; i < QR.overall + 30; i++) {
+      const t = qrDeps({ counters });
+      all.push(t);
+      assertEquals((await handleQuoteRequest(qr({ ...formBody, email: `o${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), t.deps)).status, 200);
+    }
+  } finally {
+    console.warn = orig;
+  }
+  const rows = all.flatMap((t) => t.f.writes.filter((w) => w.table === "quote_requests"));
+  assertEquals(rows.length, QR.overall + 30); // none lost
+  assertEquals(all.filter((t) => t.texts.length).length, QR.overall); // mail stops at the cap
+  assertEquals(all.filter((t) => t.calls.length).length, QR.overall);
+  assertEquals(all.flatMap(qrHeld).length, 1);
+  assertEquals(all.flatMap((t) => t.f.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("New web quote"))).length, QR.overall); // no bell per held request
+  assert(logs.filter((l) => l.includes("held (overall cap)")).length === 30);
+  assertFalse(logs.join("\n").includes("example.com"));
+  // Held calls add no per-inbox counter rows.
+  assertEquals([...counters.keys()].filter((k) => k.startsWith("quote-request:sender")).length, QR.overall);
+});
+Deno.test("quote-request: a down or throwing counter lets the lead through and mails the team; the limiter's keys hold no address", async () => {
+  for (const o of [{ limiterBroken: true }, { limiterThrows: true }]) {
+    const down = qrDeps(o);
+    assertEquals((await handleQuoteRequest(qr(formBody), down.deps)).status, 200);
+    assert(down.f.writes.some((w) => w.table === "quote_requests"));
+    assertEquals(down.texts.length, 1);
+  }
+  const t = qrDeps();
+  await handleQuoteRequest(qr(formBody, "203.0.113.7"), t.deps);
+  const keys = [...t.f.counters.keys()].join("\n");
+  assert(keys.length > 0);
+  for (const personal of ["pat@example.com", "203.0.113.7"]) assertFalse(keys.includes(personal));
+});
+Deno.test("quote-request: the general reply shares the 2-a-day count with the Sentinel confirmation, one inbox across both", async () => {
+  const counters = new Map<string, number>();
+  for (let i = 0; i < CONF.perRecipient; i++) { // two Sentinel confirmations to the same inbox use the day's allowance
+    const id = `0000000${i}-0000-4000-8000-000000000000`;
+    assertEquals((await handleQuoteConfirmation(conf({ request_id: id }), confDeps({ quote_requests: [row({ id, email: "pat@example.com" })] }, { counters }).deps)).status, 200);
+  }
+  const t = qrDeps({ counters });
+  await handleQuoteRequest(qr({ ...formBody, service_line: "web" }, "198.51.100.60"), t.deps);
+  assertEquals(t.texts.filter((m) => (m.to as string[]).includes("pat@example.com")).length, 0); // the general reply is refused by the shared count
+  assertEquals(t.texts.filter((m) => (m.to as string[]).includes("info@faithandharmonyllc.com")).length, 1); // the team still hears
+});
+Deno.test("quote-request: a refused team mail is not logged as sent; if the row was not saved either, the visitor is told it failed", async () => {
+  const logs: string[] = [], orig = { log: console.log, warn: console.warn, error: console.error };
+  console.log = console.warn = console.error = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  let a!: ReturnType<typeof qrDeps>, b!: ReturnType<typeof qrDeps>, c!: ReturnType<typeof qrDeps>, d!: ReturnType<typeof qrDeps>;
+  let ra!: Response, rb!: Response, rc!: Response, rd!: Response;
+  try {
+    a = qrDeps({}, "refuse"); // saved, mail refused
+    ra = await handleQuoteRequest(qr(formBody), a.deps);
+    b = qrDeps({ insertFails: true }, "refuse"); // not saved, mail refused: nothing exists
+    rb = await handleQuoteRequest(qr(formBody), b.deps);
+    c = qrDeps({ insertFails: true }); // not saved, mail goes: the mail is the record
+    rc = await handleQuoteRequest(qr(formBody), c.deps);
+    d = qrDeps({ insertFails: true }, true); // not saved, no mail key
+    rd = await handleQuoteRequest(qr(formBody), d.deps);
+  } finally {
+    Object.assign(console, orig);
+  }
+  assertEquals(ra.status, 200);
+  assertEquals(logs.filter((l) => l.includes("Quote request email sent")).length, 1); // only the one that really went
+  assertEquals(rb.status, 503);
+  assertStringIncludes((await rb.json()).error, "757.843.8772");
+  assertEquals(rc.status, 200);
+  assertEquals(rd.status, 503);
+  assertFalse(logs.join("\n").includes("pat@example.com")); // Resend's text, which can quote the address, is not logged
 });
 Deno.test("quote-request: caps, a bad address and the honeypot", async () => {
   for (const bad of [{ email: "no at sign" }, { email: 'a"b@example.com' }, { raw_intake: "x".repeat(QR.description + 1) }, { full_name: "n".repeat(QR.text + 1) }, { phone: "9".repeat(QR.text + 1) }]) {
@@ -287,22 +584,79 @@ Deno.test("vapi-tool-handler: Vapi with the secret (either header) is served; th
   }
   assertEquals(callerIsVapi(vapi({}), SECRET).ok, false);
 });
-Deno.test("vapi-tool-handler: one customer lookup per request, and a cap on tool calls", async () => {
+Deno.test("vapi-tool-handler: one customer lookup per request; past the cap the first calls are answered and the rest are told to ask again", async () => {
   const t = vapiDeps();
   const res = await handleVapiRequest(vapi(toolBody([lookup("1", "757-555-0100"), lookup("2", "757-555-0101"), lookup("3", "757-555-0102")]), { "x-vapi-secret": SECRET }), t.deps);
   const out = (await res.json()).results;
   assertEquals(t.looked.length, MAX_LOOKUPS_PER_REQUEST);
   assertStringIncludes(out[0].result, "Pat");
   assertEquals(out.slice(1).map((r: Row) => r.result), ["Only one customer lookup can be made at a time.", "Only one customer lookup can be made at a time."]);
-  const many = Array.from({ length: 6 }, (_, i) => lookup(String(i)));
   assertEquals(MAX_TOOL_CALLS_PER_REQUEST, 5);
-  const t2 = vapiDeps();
-  assertEquals((await handleVapiRequest(vapi(toolBody(many), { "x-vapi-secret": SECRET }), t2.deps)).status, 400);
-  assertEquals(t2.looked.length, 0);
+  // Seven calls: the first five are answered (live answered every call), the other two get an answer too, so Vapi gets one result per call.
+  const logs: string[] = [], orig = console.warn;
+  console.warn = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  let many: Row[];
+  try {
+    const calls = Array.from({ length: 7 }, (_, i) => ({ id: `c${i}`, name: "get_package_pricing", arguments: {} }));
+    const t2 = vapiDeps();
+    const r2 = await handleVapiRequest(vapi(toolBody(calls), { "x-vapi-secret": SECRET }), t2.deps);
+    assertEquals(r2.status, 200);
+    many = (await r2.json()).results;
+  } finally {
+    console.warn = orig;
+  }
+  assertEquals(many.map((r) => r.toolCallId), ["c0", "c1", "c2", "c3", "c4", "c5", "c6"]);
+  for (const r of many.slice(0, 5)) assertStringIncludes(r.result, "which service"); // really answered
+  for (const r of many.slice(5)) assertEquals(r.result, "Too many tool calls at once. Please ask again.");
+  assert(logs.some((l) => l.includes("7 tool calls in one request")));
   // A body that is not a tool call, or has a list that is not a list.
   assertEquals((await handleVapiRequest(vapi({ message: { type: "other" } }, { "x-vapi-secret": SECRET }), vapiDeps().deps)).status, 400);
   const odd = await handleVapiRequest(vapi({ message: { type: "tool-calls", toolCallList: "x" } }, { "x-vapi-secret": SECRET }), vapiDeps().deps);
   assertEquals((await odd.json()).results, []);
+});
+Deno.test("vapi-tool-handler: a tool call is read in both shapes Vapi has used (function.name as in its docs, and the flat name)", async () => {
+  const H = { "x-vapi-secret": SECRET };
+  const docShape = { id: "toolu_1", type: "function", function: { name: "lookup_customer", arguments: { phone_number: "757-555-0100" } } };
+  const flat = { id: "flat_1", name: "lookup_customer", arguments: { phone_number: "757-555-0100" } };
+  const asString = { id: "str_1", type: "function", function: { name: "lookup_customer", arguments: '{"phone_number":"757-555-0100"}' } };
+  const badString = { id: "bad_1", type: "function", function: { name: "lookup_customer", arguments: "{not json" } };
+  const unnamed = { id: "none_1", type: "function", function: {} };
+  for (const call of [docShape, flat, asString]) {
+    const t = vapiDeps();
+    const out = (await (await handleVapiRequest(vapi(toolBody([call]), H), t.deps)).json()).results;
+    assertEquals(out[0].toolCallId, call.id);
+    assertStringIncludes(out[0].result, "Customer: Pat");
+  }
+  const t = vapiDeps();
+  const out = (await (await handleVapiRequest(vapi(toolBody([badString, unnamed]), H), t.deps)).json()).results;
+  assertEquals(out[0].result, "No phone number provided."); // unreadable arguments: asked for the number, nothing looked up
+  assertEquals(out[1].result, "Unknown function: undefined");
+  assertEquals(t.looked.length, 0);
+  assertEquals(readToolCall({ id: "x", function: { name: "a", arguments: { k: 1 } }, name: "b" }).name, "a"); // function wins when both exist
+  assertEquals(readToolCall(null), { id: undefined, name: undefined, args: {} });
+});
+Deno.test("vapi-tool-handler: a refusal leaves one log line with no secret, header value, address or body", async () => {
+  const logs: string[] = [], orig = { warn: console.warn, error: console.error, log: console.log };
+  console.warn = console.error = console.log = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  const calls: Array<[string | undefined, Record<string, string>]> = [
+    [SECRET, {}], [SECRET, { "x-vapi-secret": "wrong-secret-value" }], [SECRET, { Authorization: `Bearer ${ANON}` }], [undefined, { "x-vapi-secret": SECRET }],
+  ];
+  const statuses: number[] = [];
+  try {
+    for (const [secret, headers] of calls) {
+      statuses.push((await handleVapiRequest(vapi(toolBody([lookup("1", "757-555-0199")]), { ...headers, "cf-connecting-ip": "203.0.113.77" }), vapiDeps({ secret }).deps)).status);
+    }
+  } finally {
+    Object.assign(console, orig);
+  }
+  assertEquals(statuses, [401, 401, 401, 503]);
+  assertEquals(logs.length, 4);
+  assertStringIncludes(logs[0], "refused 401 (unauthorized); credential sent: none");
+  assertStringIncludes(logs[1], "credential sent: x-vapi-secret");
+  assertStringIncludes(logs[2], "credential sent: authorization");
+  assertStringIncludes(logs[3], "refused 503 (not configured)");
+  const all = logs.join("\n");
+  for (const secret of [SECRET, "wrong-secret-value", ANON, "757-555-0199", "203.0.113.77"]) assertFalse(all.includes(secret), `the log holds ${secret}`);
 });
 Deno.test("vapi-tool-handler: pricing and availability still work for Vapi", async () => {
   const realFetch = globalThis.fetch;
@@ -310,12 +664,17 @@ Deno.test("vapi-tool-handler: pricing and availability still work for Vapi", asy
   const env = [["SUPABASE_URL", "http://db.test"], ["SUPABASE_SERVICE_ROLE_KEY", "service-key"]] as const;
   const before = env.map(([k]) => [k, Deno.env.get(k)] as const);
   for (const [k, v] of env) Deno.env.set(k, v);
-  globalThis.fetch = ((u: string) => (seen.push(String(u)), Promise.resolve(Response.json({ count: 2, readable_dates: "Jan 5 and Jan 6" })))) as typeof fetch;
+  const auth: Array<string | null> = [];
+  globalThis.fetch = ((u: string, init?: RequestInit) => (seen.push(String(u)), auth.push(new Headers(init?.headers).get("authorization")), Promise.resolve(Response.json({ count: 2, readable_dates: "Jan 5 and Jan 6" })))) as typeof fetch;
   try {
     const t = vapiDeps();
     const res = await handleVapiRequest(vapi(toolBody([{ id: "a", name: "check_availability", arguments: { start_date: "2027-01-04", end_date: "2027-01-10" } }]), { "x-vapi-secret": SECRET }), t.deps);
     assertStringIncludes((await res.json()).results[0].result, "2 dates available");
     assert(seen[0].startsWith("http://db.test/functions/v1/availability-check?"));
+    assertEquals(auth[0], "Bearer service-key"); // availability-check needs the service key; without it the call is refused and Paula cannot read dates
+    // The same call in the shape Vapi's docs show.
+    const res2 = await handleVapiRequest(vapi(toolBody([{ id: "b", type: "function", function: { name: "check_availability", arguments: { start_date: "2027-01-04" } } }]), { "x-vapi-secret": SECRET }), vapiDeps().deps);
+    assertStringIncludes((await res2.json()).results[0].result, "2 dates available");
   } finally {
     globalThis.fetch = realFetch;
     for (const [k, v] of before) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);

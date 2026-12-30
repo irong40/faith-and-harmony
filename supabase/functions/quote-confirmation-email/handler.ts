@@ -5,11 +5,13 @@
 //   - the recipient is the address on that row, never one from the request;
 //   - the mail is fixed text, with nothing the visitor typed (that was the relay);
 //   - the row must be under 15 minutes old, and gets one confirmation (30 days);
-//   - one address gets at most 2 a day, and everyone together 60 an hour, counted in the
-//     database so it holds across function instances.
-import { corsHeaders, esc, isRecent, isUuid, json } from "../_shared/mail.ts";
+//   - one inbox gets at most 2 a day (plus-tagged spellings count as one inbox), and everyone
+//     together 60 an hour, counted in the database so it holds across function instances.
+// A refused send gives its counts back, so it can be tried again; a mail that went out keeps them,
+// so it is never sent twice (and Resend's idempotency key covers a send whose answer was lost).
+import { corsHeaders, esc, inboxKey, isMailableAddress, isRecent, isUuid, json } from "../_shared/mail.ts";
 import type { SendMail } from "../_shared/mail.ts";
-import { takeRateLimit } from "../_shared/rate_limit.ts";
+import { alertHeld, releaseRateLimit, takeRateLimit } from "../_shared/rate_limit.ts";
 
 // deno-lint-ignore no-explicit-any
 type Db = any;
@@ -22,6 +24,8 @@ export interface ConfirmDeps {
 
 export const LIMITS = {
   maxAgeMs: 15 * 60_000,
+  /** Sends tried for one row, refused ones included and never given back: a loop of retries ends. */
+  attemptsPerRow: 5,
   perRow: 1,
   rowWindow: 30 * 86400,
   perRecipient: 2,
@@ -38,7 +42,6 @@ const BRAND = {
   fromEmail: "quotes@sentinelaerialinspections.com",
   replyTo: "inquiries@sentinelaerialinspections.com",
 };
-const EMAIL = /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/;
 
 /** Fixed text. The only variable is the first 8 characters of the row id. */
 export function confirmationHtml(requestId: string): string {
@@ -92,24 +95,47 @@ export async function handleQuoteConfirmation(req: Request, deps: ConfirmDeps): 
     // Everything else in the request body is ignored.
     const { data: row } = await deps.db.from("quote_requests").select("id, email, created_at").eq("id", requestId).maybeSingle();
     const email = typeof row?.email === "string" ? row.email.trim() : "";
-    if (!row || !EMAIL.test(email) || !isRecent(row.created_at, deps.now(), LIMITS.maxAgeMs)) {
+    if (!row || !isMailableAddress(email) || !isRecent(row.created_at, deps.now(), LIMITS.maxAgeMs)) {
       return json(404, { error: "No recent request found" });
     }
 
-    // Cheapest refusal first; a call refused early does not use up the later counters.
+    // Cheapest refusal first. Counts taken here are given back unless the mail goes out.
+    const taken: Array<[string, string, number]> = [];
+    const giveBack = async () => {
+      for (const [bucket, key, window] of taken) {
+        if (!(await releaseRateLimit(deps.db, bucket, key, window))) console.error("Confirmation: a count could not be given back");
+      }
+    };
+
+    // Bounded retries for one row (never given back).
+    const tries = await takeRateLimit(deps.db, "quote-confirmation:attempts", row.id, LIMITS.attemptsPerRow, LIMITS.rowWindow);
+    if (tries === "error") return json(503, { error: "Please try again later." });
+    if (tries === "limited") return json(429, { error: "Too many attempts for this request." });
+
     const gates: Array<[string, string, number, number]> = [
       ["quote-confirmation:row", row.id, LIMITS.perRow, LIMITS.rowWindow],
-      ["quote-confirmation:recipient", email.toLowerCase(), LIMITS.perRecipient, LIMITS.recipientWindow],
+      ["quote-confirmation:recipient", inboxKey(email), LIMITS.perRecipient, LIMITS.recipientWindow],
       ["quote-confirmation:overall", "all", LIMITS.overall, LIMITS.overallWindow],
     ];
     for (const [bucket, key, max, window] of gates) {
       const got = await takeRateLimit(deps.db, bucket, key, max, window);
-      if (got === "error") return json(503, { error: "Please try again later." });
+      if (got === "error") {
+        await giveBack();
+        return json(503, { error: "Please try again later." });
+      }
       if (got === "limited") {
-        // A second call for the same row is a retry or a replay: success, nothing sent.
+        // This call was counted by the refusal too: give back its own count and the earlier ones.
+        // When the refusal is the row's, only this call's extra count goes; the first send keeps its own.
+        taken.push([bucket, key, window]);
+        await giveBack();
+        // A second call for the same row is a retry or a replay of a send that is done or under way: success, nothing sent.
         if (bucket.endsWith(":row")) return json(200, { success: true, sent: false });
+        // The lead is saved; only the mail is held. Log it without the address and tell the team once an hour.
+        console.warn(`Confirmation held (${bucket.endsWith(":overall") ? "overall" : "inbox"} cap), mail not sent`);
+        await alertHeld(deps.db, "quote-confirmation-email", bucket.endsWith(":overall") ? "overall" : "sender", "/admin/quote-requests");
         return json(429, { error: "Too many confirmations. Please try again later." });
       }
+      taken.push([bucket, key, window]);
     }
 
     try {
@@ -124,7 +150,10 @@ export async function handleQuoteConfirmation(req: Request, deps: ConfirmDeps): 
       console.log("Confirmation email sent:", id);
       return json(200, { success: true, sent: true, email_id: id });
     } catch (error) {
-      console.error("Confirmation email refused:", error instanceof Error ? error.message : "unknown");
+      // Resend's text can quote the address it refused, so only its status number is logged.
+      console.error("Confirmation email refused: status", (error instanceof Error ? error.message.match(/\((\d{3})\b/)?.[1] : undefined) ?? "unknown");
+      // Nothing went out: give the counts back so the same request can be tried again.
+      await giveBack();
       return json(502, { error: "Failed to send confirmation email" });
     }
   } catch (err) {

@@ -106,7 +106,14 @@ export async function handleVapiRequest(req: Request, deps: VapiDeps): Promise<R
   // These tools return customer records and our schedule, so an unset secret refuses
   // everything rather than leaving the door open.
   const who = callerIsVapi(req, deps.secret);
-  if (!who.ok) return jsonResponse({ error: who.reason }, who.status);
+  if (!who.ok) {
+    // Vapi ignores any reply that is not HTTP 200 (the assistant says "no result returned"), so a
+    // wrong or missing secret would otherwise cost Paula all three tools with no trace. One line,
+    // no secret, no body, no address: only which kind of refusal and whether a secret was sent.
+    const sent = req.headers.has("x-vapi-secret") ? "x-vapi-secret" : req.headers.has("authorization") ? "authorization" : "none";
+    console.warn(`vapi-tool-handler: refused ${who.status} (${who.reason}); credential sent: ${sent}`);
+    return jsonResponse({ error: who.reason }, who.status);
+  }
 
   const supabase = deps.db();
 
@@ -119,14 +126,17 @@ export async function handleVapiRequest(req: Request, deps: VapiDeps): Promise<R
     }
 
     const toolCalls = Array.isArray(message.toolCallList) ? message.toolCallList : [];
-    if (toolCalls.length > MAX_TOOL_CALLS_PER_REQUEST) {
-      return jsonResponse({ error: `At most ${MAX_TOOL_CALLS_PER_REQUEST} tool calls per request` }, 400);
-    }
     const results: { toolCallId: string; result: string }[] = [];
     let lookups = 0;
 
-    for (const toolCall of toolCalls) {
-      const { id, name, arguments: args } = toolCall;
+    // Vapi expects one result per call, and ignores a reply that does not have them. Past the cap
+    // the first calls are answered (as live answered each), and each one beyond it is told to ask again.
+    if (toolCalls.length > MAX_TOOL_CALLS_PER_REQUEST) {
+      console.warn(`vapi-tool-handler: ${toolCalls.length} tool calls in one request, answering the first ${MAX_TOOL_CALLS_PER_REQUEST}`);
+    }
+
+    for (const toolCall of toolCalls.slice(0, MAX_TOOL_CALLS_PER_REQUEST)) {
+      const { id, name, args } = readToolCall(toolCall);
 
       if (name === "lookup_customer") {
         // One customer record per request: a list of numbers in one request is a way to walk the client list.
@@ -156,11 +166,32 @@ export async function handleVapiRequest(req: Request, deps: VapiDeps): Promise<R
       }
     }
 
+    for (const toolCall of toolCalls.slice(MAX_TOOL_CALLS_PER_REQUEST)) {
+      results.push({ toolCallId: toolCall?.id, result: "Too many tool calls at once. Please ask again." });
+    }
+
     return jsonResponse({ results });
   } catch (err) {
     console.error("VAPI tool handler error:", err instanceof Error ? err.name : "unknown");
     return jsonResponse({ error: "Internal server error" }, 500);
   }
+}
+
+/**
+ * One tool call as Vapi sends it. Its documentation (docs.vapi.ai/tools/custom-tools, read
+ * 2026-12-29) puts the name and arguments under `function` ({ id, type: "function", function:
+ * { name, arguments } }); the version this handler was written for read them from the top level.
+ * Both are accepted, `function` first. Arguments may arrive as an object or as a JSON string.
+ */
+// deno-lint-ignore no-explicit-any
+export function readToolCall(call: any): { id: any; name: string | undefined; args: any } {
+  const fn = call?.function && typeof call.function === "object" ? call.function : null;
+  const name = typeof fn?.name === "string" ? fn.name : typeof call?.name === "string" ? call.name : undefined;
+  let args = fn && fn.arguments !== undefined ? fn.arguments : call?.arguments;
+  if (typeof args === "string") {
+    try { args = JSON.parse(args); } catch { args = {}; }
+  }
+  return { id: call?.id, name, args: args && typeof args === "object" ? args : {} };
 }
 
 async function handleLookupCustomer(
