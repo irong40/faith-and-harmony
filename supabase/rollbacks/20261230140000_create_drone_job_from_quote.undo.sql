@@ -1,4 +1,4 @@
--- UNDO for supabase/migrations/20261230130000_create_drone_job_from_quote.sql. One statement, restores the live body
+-- UNDO for supabase/migrations/20261230140000_create_drone_job_from_quote.sql. One statement, restores the live body
 -- of 2026-12-30 exactly (md5(prosrc) 143c1366f0d0c7482d7629b9395cbd67, including its CR LF line ends) with the same
 -- search_path. CREATE OR REPLACE keeps the grants. Jobs already made keep the values they were given.
 do $undo$

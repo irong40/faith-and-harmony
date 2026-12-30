@@ -19,7 +19,7 @@
 -- Several clients with one email: the earliest created is used, always the same one (log line written). An existing
 -- client is never changed. Grants and search_path are kept (CREATE OR REPLACE); live ACL read 2026-12-30:
 -- {postgres=X/postgres, service_role=X/postgres}, no anon, no authenticated.
--- UNDO: supabase/rollbacks/20261230130000_create_drone_job_from_quote.undo.sql (restores the exact live body).
+-- UNDO: supabase/rollbacks/20261230140000_create_drone_job_from_quote.undo.sql (restores the exact live body).
 
 do $guard$
 declare
