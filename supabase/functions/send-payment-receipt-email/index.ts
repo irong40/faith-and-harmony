@@ -1,4 +1,3 @@
-import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "npm:resend@2.0.0";
 
@@ -29,8 +28,11 @@ interface ReceiptEmailRequest {
   payment_id: string;
 }
 
-function formatCurrency(cents: number): string {
-  return "$" + (cents / 100).toFixed(2);
+// payments.amount, quotes.total and quotes.deposit_amount are all dollars (numeric(10,2)), so nothing is divided.
+// (This used to divide by 100 as if they were cents, so a $500.00 payment read $5.00.)
+function formatCurrency(dollars: number | string): string {
+  const n = Number(dollars);
+  return "$" + (Number.isFinite(n) ? n : 0).toFixed(2);
 }
 
 function formatDate(isoDate: string): string {
@@ -42,7 +44,7 @@ function formatDate(isoDate: string): string {
   });
 }
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }

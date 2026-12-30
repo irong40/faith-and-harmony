@@ -31,11 +31,12 @@ const STATUS_BADGE: Record<PaymentStatus, { label: string; variant: "default" | 
   waived: { label: "Waived", variant: "outline", className: "" },
 };
 
-function formatCurrency(cents: number): string {
+// payments.amount is dollars (numeric(10,2)), not cents. It used to be divided by 100, so $500.00 showed as $5.00.
+function formatCurrency(dollars: number | string): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
-  }).format(cents / 100);
+  }).format(Number(dollars));
 }
 
 export default function PaymentsPanel({ jobId }: PaymentsPanelProps) {

@@ -61,7 +61,7 @@ describe("PaymentsPanel", () => {
         id: "p1",
         payment_type: "deposit",
         status: "paid",
-        amount: 22500,
+        amount: 225,
         square_invoice_url: null,
         customer_email: "test@example.com",
         due_date: null,
@@ -72,7 +72,7 @@ describe("PaymentsPanel", () => {
         id: "p2",
         payment_type: "balance",
         status: "pending",
-        amount: 22500,
+        amount: 225,
         square_invoice_url: null,
         customer_email: "test@example.com",
         due_date: "2026-03-15",
@@ -88,13 +88,32 @@ describe("PaymentsPanel", () => {
     expect(screen.getAllByText("$225.00").length).toBe(2);
   });
 
+  it("shows the saved dollar amount as it is: $500.00 reads $500.00, not $5.00", async () => {
+    mockPayments = [
+      {
+        id: "p1",
+        payment_type: "balance",
+        status: "pending",
+        amount: 500,
+        square_invoice_url: null,
+        customer_email: "test@example.com",
+        due_date: null,
+        paid_at: null,
+        created_at: "2026-03-05T12:00:00Z",
+      },
+    ];
+    render(<PaymentsPanel jobId="job-1" />, { wrapper: createWrapper() });
+    expect(await screen.findByText("$500.00")).toBeTruthy();
+    expect(screen.queryByText("$5.00")).toBeNull();
+  });
+
   it("shows 'Paid' badge for status === 'paid'", async () => {
     mockPayments = [
       {
         id: "p1",
         payment_type: "deposit",
         status: "paid",
-        amount: 10000,
+        amount: 100,
         square_invoice_url: null,
         customer_email: null,
         due_date: null,
@@ -114,7 +133,7 @@ describe("PaymentsPanel", () => {
         id: "p1",
         payment_type: "deposit",
         status: "pending",
-        amount: 10000,
+        amount: 100,
         square_invoice_url: null,
         customer_email: null,
         due_date: null,
@@ -134,7 +153,7 @@ describe("PaymentsPanel", () => {
         id: "p1",
         payment_type: "balance",
         status: "overdue",
-        amount: 30000,
+        amount: 300,
         square_invoice_url: null,
         customer_email: null,
         due_date: "2026-02-20",
@@ -154,7 +173,7 @@ describe("PaymentsPanel", () => {
         id: "p1",
         payment_type: "deposit",
         status: "paid",
-        amount: 10000,
+        amount: 100,
         square_invoice_url: "https://squareup.com/invoice/123",
         customer_email: null,
         due_date: null,
@@ -176,7 +195,7 @@ describe("PaymentsPanel", () => {
         id: "p1",
         payment_type: "deposit",
         status: "paid",
-        amount: 10000,
+        amount: 100,
         square_invoice_url: null,
         customer_email: null,
         due_date: null,
