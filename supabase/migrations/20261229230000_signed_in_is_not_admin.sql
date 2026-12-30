@@ -5,7 +5,8 @@
 -- Who still gets in, by design:
 --   * pilots: their own missions, own processing jobs, drone_assets by delivery token (existing policies),
 --     aircraft_capabilities (read), and creating their own test missions (portfolio flights);
---   * every signed-in user: one INSERT into activity_events (404 page, error boundary, audit helper).
+--   * every signed-in user: one INSERT into activity_events (404 page, error boundary, audit helper);
+--   * the public key: SELECT on performance_metrics (view and like counts).
 --
 -- NOT APPLIED. Apply on its own (not db push), after reading docs in the record
 -- (agent-office/reports/2026-12-29-signed-in-is-not-admin.md). Every policy dropped here is recreated by the
@@ -40,7 +41,6 @@
 --   CREATE POLICY "Authenticated users have full access to visual_assets" ON public.visual_assets FOR ALL TO authenticated USING (true) WITH CHECK (true);
 --   DROP POLICY IF EXISTS "voices_admin_all" ON public.voices;
 --   CREATE POLICY "Authenticated users have full access to voices" ON public.voices FOR ALL TO authenticated USING (true) WITH CHECK (true);
---   CREATE POLICY "Anon may read performance_metrics" ON public.performance_metrics FOR SELECT TO anon USING (true);
 --   DROP POLICY IF EXISTS "activity_events_admin_read" ON public.activity_events;
 --   CREATE POLICY "Authenticated can read activity events" ON public.activity_events FOR SELECT TO authenticated USING (true);
 --   DROP POLICY IF EXISTS "n8n_heartbeat_admin_read" ON public.n8n_heartbeat;
@@ -130,8 +130,8 @@ DROP POLICY IF EXISTS "voices_admin_all" ON public.voices;
 CREATE POLICY "voices_admin_all" ON public.voices FOR ALL TO authenticated
   USING (public.has_role(auth.uid(), 'admin'::public.app_role)) WITH CHECK (public.has_role(auth.uid(), 'admin'::public.app_role));
 
--- The anonymous read of performance_metrics: no reader found (see the record).
-DROP POLICY IF EXISTS "Anon may read performance_metrics" ON public.performance_metrics;
+-- "Anon may read performance_metrics" (SELECT only) stays: the daily FH Insights Pull job reads view counts with
+-- the public key. Drop it once that job uses a server key.
 
 -- 2. Read-only tables open to any signed-in user -> admins only (writers use the service role).
 DROP POLICY IF EXISTS "Authenticated can read activity events" ON public.activity_events;
