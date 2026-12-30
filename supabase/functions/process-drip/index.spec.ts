@@ -7,7 +7,7 @@ import {
   BATCH_LIMIT,
   shouldSkipEmail,
   injectTrackingPixel,
-} from './index.ts';
+} from './handler.ts';
 
 // ---- BATCH_LIMIT ----
 

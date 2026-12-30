@@ -24,6 +24,7 @@ const testBrand: BrandConfig = {
   replyTo: 'test@example.com',
   phone: '757.555.0000',
   website: 'testdrone.com',
+  postalAddress: '1 Test Way, Testville, VA 00000',
 };
 
 const testCtx: TemplateContext = {
@@ -112,7 +113,7 @@ Deno.test('outreach_drip step 1 returns subject and html', () => {
   const result = getTemplate('outreach_drip', 1, testCtx, testBrand);
   assertNotEquals(result, null);
   assertStringIncludes(result!.subject, 'Acme Roofing');
-  assertStringIncludes(result!.html, 'Acme Roofing');
+  // Live copy greets cold outreach with "Hi there", not the lead's name.
   assertStringIncludes(result!.html, 'Dr. Adam Pierce');
 });
 
@@ -136,7 +137,7 @@ Deno.test('outreach_drip step 2 mentions sample deliverables', () => {
 Deno.test('outreach_drip step 3 includes pricing info', () => {
   const result = getTemplate('outreach_drip', 3, testCtx, testBrand);
   assertNotEquals(result, null);
-  assertStringIncludes(result!.html, '$225');
+  assertStringIncludes(result!.html, '$1,200');
   assertStringIncludes(result!.html, '$450');
 });
 

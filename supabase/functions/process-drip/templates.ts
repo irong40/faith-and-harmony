@@ -15,6 +15,13 @@ export type BrandConfig = {
   replyTo: string;
   phone: string;
   website: string;
+  /** Valid physical postal address. Required in every commercial email by
+   *  CAN-SPAM 15 U.S.C. 7704(a)(5)(A)(iii). Source: cowork-context/business-facts.md. */
+  postalAddress: string;
+  /** Per-recipient opt-out link. Set by the caller for commercial (drip) sends.
+   *  When absent the footer renders without an unsubscribe line, which is correct
+   *  for transactional mail and not permitted for marketing mail. */
+  unsubscribeUrl?: string;
 };
 
 export type TemplateContext = {
@@ -58,7 +65,8 @@ export function wrap(brand: BrandConfig, bodyHtml: string): string {
               &nbsp;&bull;&nbsp;
               <a href="https://${brand.website}" style="color:${brand.sky};text-decoration:none;">${brand.website}</a>
             </p>
-            <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">${brand.companyName} &bull; Hampton Roads, VA</p>
+            <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">${brand.companyName} &bull; ${brand.postalAddress}</p>
+            ${brand.unsubscribeUrl ? `<p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">You received this because we think our aerial work may be useful to your business. <a href="${brand.unsubscribeUrl}" style="color:#6b7280;text-decoration:underline;">Unsubscribe</a> and we will not email you again.</p>` : ''}
           </td>
         </tr>
       </table>
@@ -91,16 +99,15 @@ function outreach1(ctx: TemplateContext, brand: BrandConfig): TemplateResult {
   return {
     subject: `Drone inspections for ${name}`,
     html: wrap(brand, `
-      ${p(`Hi ${name},`)}
+      ${p(`Hi there,`)}
       ${p(`I'm Dr. Adam Pierce, owner of ${brand.companyName}. We provide ${focus} services for contractors across Hampton Roads.`)}
       ${p(`A few things that set us apart from other drone operators in the area:`)}
       <ul style="color:#374151;line-height:1.8;font-size:15px;padding-left:20px;margin:0 0 14px;">
         <li>100% veteran owned (U.S. Army, 9 years active duty)</li>
-        <li>Military airspace authorization expertise (Norfolk Naval Station, NAS Oceana, Langley AFB)</li>
         <li>AI quality assurance validates every image before delivery</li>
         <li>Enterprise equipment (DJI Matrice 4E with RTK positioning)</li>
       </ul>
-      ${p(`I'd like to offer you a complimentary drone inspection on one of your active job sites. No strings attached. You see the quality firsthand and decide if it makes sense to work together.`)}
+      ${p(`If you have a project coming up, reply to this email or give us a call.`)}
       ${p(`Interested? Call or text anytime. Our line is staffed around the clock.`)}
       ${ctaButton(brand, 'Call ' + brand.phone, 'tel:' + brand.phone)}
       ${p(`Best,<br/>Dr. Adam Pierce<br/>${brand.companyName}`)}
@@ -113,7 +120,7 @@ function outreach2(ctx: TemplateContext, brand: BrandConfig): TemplateResult {
   return {
     subject: `Quick example of what we deliver`,
     html: wrap(brand, `
-      ${p(`Hi ${name},`)}
+      ${p(`Hi there,`)}
       ${p(`Following up on my note from a few days ago. Wanted to share a quick example of what a typical roof inspection delivery looks like.`)}
       <table width="100%" cellpadding="16" style="background-color:#f8fafc;border-radius:6px;margin:0 0 20px;">
         <tr><td>
@@ -122,8 +129,7 @@ function outreach2(ctx: TemplateContext, brand: BrandConfig): TemplateResult {
           <p style="color:#374151;font-size:14px;margin:0;line-height:1.6;">GPS coordinates embedded in every photo. Date stamped for your records. Delivered within 48 hours.</p>
         </td></tr>
       </table>
-      ${p(`Roofers we work with tell us this saves them 2 to 3 hours per property versus climbing up with a phone camera. And the documentation holds up better with adjusters.`)}
-      ${p(`Happy to run a free demo on one of your current projects. Just reply to this email or call us.`)}
+      ${p(`If it would help to talk through one of your current projects, reply to this email or give us a call.`)}
       ${ctaButton(brand, 'Call ' + brand.phone, 'tel:' + brand.phone)}
       ${p(`Adam Pierce<br/>${brand.companyName}`)}
     `),
@@ -135,18 +141,93 @@ function outreach3(ctx: TemplateContext, brand: BrandConfig): TemplateResult {
   return {
     subject: `Last note from me`,
     html: wrap(brand, `
-      ${p(`Hi ${name},`)}
+      ${p(`Hi there,`)}
       ${p(`This is my last follow up. I know your inbox is busy and you have jobs to run.`)}
       ${p(`If drone inspections or aerial documentation ever make sense for your projects, we are here. We serve the entire Hampton Roads area and can usually schedule within 48 hours.`)}
       <table width="100%" cellpadding="16" style="background-color:#f8fafc;border-radius:6px;margin:0 0 20px;">
         <tr><td>
           <p style="color:${brand.navy};font-weight:600;font-size:15px;margin:0 0 8px;">Quick Reference</p>
-          <p style="color:#374151;font-size:14px;margin:0 0 4px;">Roof inspections start at $225</p>
+          <p style="color:#374151;font-size:14px;margin:0 0 4px;">Roof inspections start at $1,200</p>
           <p style="color:#374151;font-size:14px;margin:0 0 4px;">Construction progress documentation from $450/visit</p>
           <p style="color:#374151;font-size:14px;margin:0;">Call or text anytime: ${brand.phone}</p>
         </td></tr>
       </table>
       ${p(`Wishing you a strong season ahead.`)}
+      ${p(`Adam Pierce<br/>${brand.companyName}`)}
+    `),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CONSTRUCTION OUTREACH (3 emails: Day 1, Day 4, Day 10)
+// Target: general contractors, civil engineers and land developers in
+// Hampton Roads (Adam directive 2026-10-04 #0). Every price and service line is
+// word for word from SAI_Services_and_Pricing_2026-09. No free or discounted
+// offer: the sample flight is booked at the published price.
+// ---------------------------------------------------------------------------
+
+function priceRow(brand: BrandConfig, label: string, price: string, detail: string): string {
+  return `<p style="color:#374151;font-size:14px;margin:0 0 8px;line-height:1.6;"><strong style="color:${brand.navy};">${label}, ${price}.</strong> ${detail}</p>`;
+}
+
+function construction1(_ctx: TemplateContext, brand: BrandConfig): TemplateResult {
+  return {
+    subject: `Construction progress photos and site maps in Hampton Roads`,
+    html: wrap(brand, `
+      ${p(`Hi there,`)}
+      ${p(`I'm Dr. Adam Pierce, owner of ${brand.companyName} in Chesapeake. We fly construction progress documentation and site mapping for builders, civil engineers and developers across Hampton Roads.`)}
+      <table width="100%" cellpadding="16" style="background-color:#f8fafc;border-radius:6px;margin:0 0 20px;">
+        <tr><td>
+          ${priceRow(brand, 'Construction Progress', 'starting at $450', 'Per visit. 25 labeled photos on fixed compass bearings, 4 short video clips, comparison-ready archive. 48-hour delivery. Monthly scheduling available.')}
+          ${priceRow(brand, 'Site Mapping, Basic', '$800', 'Raw data, orthomosaic, point cloud.')}
+        </td></tr>
+      </table>
+      ${p(`The simplest way to judge the work is one sample flight on one of your sites, booked at the published price above. If you would like to see a sample report first, reply to this email and I will send one.`)}
+      ${p(`FAA Part 107 certified, $1M insured, veteran-owned.`)}
+      ${ctaButton(brand, 'Call ' + brand.phone, 'tel:' + brand.phone)}
+      ${p(`Best,<br/>Dr. Adam Pierce<br/>${brand.companyName}`)}
+    `),
+  };
+}
+
+function construction2(_ctx: TemplateContext, brand: BrandConfig): TemplateResult {
+  return {
+    subject: `What our site mapping tiers include`,
+    html: wrap(brand, `
+      ${p(`Hi there,`)}
+      ${p(`Following up on my note from a few days ago with the mapping side in more detail. An orthomosaic is a single top-down image of the whole site, stitched from many overlapping aerial photos.`)}
+      <table width="100%" cellpadding="16" style="background-color:#f8fafc;border-radius:6px;margin:0 0 20px;">
+        <tr><td>
+          <p style="color:${brand.navy};font-weight:600;font-size:15px;margin:0 0 10px;">Site Mapping</p>
+          ${priceRow(brand, 'Basic', '$800', 'Raw data, orthomosaic, point cloud.')}
+          ${priceRow(brand, 'Pro', '$1,800', 'Everything in Basic, plus measurements, annotations, and CAD exports.')}
+          ${priceRow(brand, 'Enterprise', '$3,500', 'Everything in Pro, plus change detection, custom reporting, and priority turnaround.')}
+          <p style="color:#6b7280;font-size:13px;margin:8px 0 0;line-height:1.6;">Airspace authorization fees add to the tier price when a site requires them. ${brand.companyName} provides mapping and documentation services and does not perform licensed land surveying.</p>
+        </td></tr>
+      </table>
+      ${p(`If you have a site where a current map would help, reply with the address and I will check airspace and weather and confirm a date for one sample flight at the published price. A sample report is available on request.`)}
+      ${ctaButton(brand, 'Call ' + brand.phone, 'tel:' + brand.phone)}
+      ${p(`Adam Pierce<br/>${brand.companyName}`)}
+    `),
+  };
+}
+
+function construction3(_ctx: TemplateContext, brand: BrandConfig): TemplateResult {
+  return {
+    subject: `Last note from me on site documentation`,
+    html: wrap(brand, `
+      ${p(`Hi there,`)}
+      ${p(`This is my last follow up. I know you have sites to run.`)}
+      ${p(`If a sample flight on one of your sites would help, send the address and what you need. We check airspace and weather and confirm a date, fly the site to a written shot list, then verify, process, and deliver through a private download link.`)}
+      <table width="100%" cellpadding="16" style="background-color:#f8fafc;border-radius:6px;margin:0 0 20px;">
+        <tr><td>
+          <p style="color:${brand.navy};font-weight:600;font-size:15px;margin:0 0 8px;">Quick Reference</p>
+          <p style="color:#374151;font-size:14px;margin:0 0 4px;">Construction Progress: starting at $450 per visit</p>
+          <p style="color:#374151;font-size:14px;margin:0 0 4px;">Site Mapping: Basic $800, Pro $1,800, Enterprise $3,500</p>
+          <p style="color:#374151;font-size:14px;margin:0 0 4px;">Sample report: on request, just reply</p>
+          <p style="color:#374151;font-size:14px;margin:0;">Call or text: ${brand.phone}</p>
+        </td></tr>
+      </table>
       ${p(`Adam Pierce<br/>${brand.companyName}`)}
     `),
   };
@@ -373,10 +454,13 @@ function vapiFollowup1(ctx: TemplateContext, brand: BrandConfig): TemplateResult
 // Template registry
 // ---------------------------------------------------------------------------
 
-const TEMPLATES: Record<TemplateKey, (ctx: TemplateContext, brand: BrandConfig) => TemplateResult> = {
+const TEMPLATES: Record<string, (ctx: TemplateContext, brand: BrandConfig) => TemplateResult> = {
   'outreach_drip_1': outreach1,
   'outreach_drip_2': outreach2,
   'outreach_drip_3': outreach3,
+  'outreach_construction_1': construction1,
+  'outreach_construction_2': construction2,
+  'outreach_construction_3': construction3,
   'post_delivery_1': postDelivery1,
   'post_delivery_2': postDelivery2,
   'post_delivery_3': postDelivery3,
@@ -384,6 +468,61 @@ const TEMPLATES: Record<TemplateKey, (ctx: TemplateContext, brand: BrandConfig) 
   'vapi_followup_1': vapiFollowup1,
 };
 
+/** Longest value any saved text may have once it reaches a template. */
+const MAX_FIELD = 500;
+
+/** Escape a value for HTML text or a quoted attribute. null/undefined become "". */
+export function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** A subject line is plain text: one line, bounded length, no HTML escaping. */
+export function subjectLine(value: string): string {
+  // deno-lint-ignore no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').trim().slice(0, 200);
+}
+
+/**
+ * Saved values as plain strings of bounded length. Strings and numbers are kept,
+ * anything else (object, array, null) is dropped so a template never calls a string
+ * method on something that is not one.
+ */
+function plainContext(ctx: TemplateContext, transform: (s: string) => string): TemplateContext {
+  const keep = (v: unknown): string =>
+    transform(typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, MAX_FIELD) : '');
+  const source = ctx.context && typeof ctx.context === 'object' && !Array.isArray(ctx.context)
+    ? ctx.context
+    : {};
+  const context: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (typeof v === 'string' || typeof v === 'number') context[k] = keep(v);
+  }
+  return {
+    recipient_name: keep(ctx.recipient_name),
+    recipient_email: keep(ctx.recipient_email),
+    lead_id: keep(ctx.lead_id),
+    context,
+  };
+}
+
+function escapedBrand(brand: BrandConfig): BrandConfig {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(brand)) out[k] = typeof v === 'string' ? esc(v) : v;
+  return out as unknown as BrandConfig;
+}
+
+/**
+ * Every saved value is untrusted text. The template runs twice: once on the plain
+ * values, and only its subject is kept (a subject is plain text); once on HTML-escaped
+ * values, and only its body is kept. A template author cannot forget to escape a field.
+ * For ordinary names the subject is identical to what the unescaped code built, and the
+ * body renders identically (an apostrophe or ampersand is written as an entity).
+ */
 export function getTemplate(
   sequenceType: string,
   step: number,
@@ -391,7 +530,9 @@ export function getTemplate(
   brand: BrandConfig,
 ): TemplateResult | null {
   const key: TemplateKey = `${sequenceType}_${step}`;
+  if (!Object.prototype.hasOwnProperty.call(TEMPLATES, key)) return null;
   const fn = TEMPLATES[key];
-  if (!fn) return null;
-  return fn(ctx, brand);
+  const plain = fn(plainContext(ctx, (s) => s), brand);
+  const safe = fn(plainContext(ctx, esc), escapedBrand(brand));
+  return { subject: subjectLine(plain.subject), html: safe.html };
 }
