@@ -1,3 +1,4 @@
+import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
@@ -27,7 +28,7 @@ function futureDateStr(daysFromNow: number): string {
   return d.toISOString().split("T")[0];
 }
 
-Deno.serve(async (req) => {
+serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
@@ -52,7 +53,6 @@ Deno.serve(async (req) => {
     const token = authHeader.replace("Bearer ", "");
     const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: `Bearer ${token}` } },
-      auth: { persistSession: false, autoRefreshToken: false },
     });
 
     const { data: { user }, error: authError } = await userClient.auth.getUser();
@@ -63,9 +63,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
     // Check admin role
     const { data: roleData } = await supabase
@@ -124,7 +122,7 @@ Deno.serve(async (req) => {
     // Idempotency guard: check for existing balance payment for this quote
     const { data: existing, error: existingError } = await supabase
       .from("payments")
-      .select("id, square_invoice_id, square_invoice_url, status, due_date")
+      .select("id, square_invoice_id, status")
       .eq("quote_id", job.quote_id)
       .eq("payment_type", "balance")
       .maybeSingle();
@@ -137,12 +135,7 @@ Deno.serve(async (req) => {
       );
     }
 
-    // A row that was saved but never got its Square link (the save after publishing failed) is finished
-    // by running this again: same row, same Square idempotency keys, so Square returns the same invoice.
-    const resumable = !!existing && existing.status === "pending" && !existing.square_invoice_url;
-    const dueDateStr = resumable && existing.due_date ? String(existing.due_date).slice(0, 10) : futureDateStr(15);
-
-    if (existing && !resumable) {
+    if (existing) {
       return new Response(
         JSON.stringify({
           error: "Balance invoice already exists for this quote",
@@ -186,7 +179,7 @@ Deno.serve(async (req) => {
     // ORPHAN PREVENTION: Insert payments row BEFORE calling Square API.
     // If Square fails, we delete this row. This prevents orphaned Square invoices
     // without a matching Supabase record.
-    const { data: payment, error: insertError } = resumable ? { data: { id: existing.id }, error: null } : await supabase
+    const { data: payment, error: insertError } = await supabase
       .from("payments")
       .insert({
         quote_id: job.quote_id,
@@ -195,7 +188,7 @@ Deno.serve(async (req) => {
         status: "pending",
         amount: balanceAmount,
         customer_email: requestInfo.email,
-        due_date: dueDateStr,
+        due_date: futureDateStr(15),
       })
       .select("id")
       .single();
@@ -221,7 +214,7 @@ Deno.serve(async (req) => {
         payment_requests: [
           {
             request_type: "BALANCE",
-            due_date: dueDateStr,
+            due_date: futureDateStr(15),
             automatic_payment_source: "NONE",
             reminders: [],
           },
@@ -256,8 +249,8 @@ Deno.serve(async (req) => {
     if (!createResp.ok) {
       const errBody = await createResp.json();
       console.error("Square create invoice failed:", errBody);
-      // Rollback: delete the pending payment row (not one that was already there before this run)
-      if (!resumable) await supabase.from("payments").delete().eq("id", payment.id);
+      // Rollback: delete the pending payment row
+      await supabase.from("payments").delete().eq("id", payment.id);
       return new Response(
         JSON.stringify({ error: "Square invoice creation failed", details: errBody }),
         { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -287,8 +280,8 @@ Deno.serve(async (req) => {
     if (!publishResp.ok) {
       const errBody = await publishResp.json();
       console.error("Square publish invoice failed:", errBody);
-      // Rollback: delete the pending payment row (not one that was already there before this run)
-      if (!resumable) await supabase.from("payments").delete().eq("id", payment.id);
+      // Rollback: delete the pending payment row
+      await supabase.from("payments").delete().eq("id", payment.id);
       return new Response(
         JSON.stringify({ error: "Square invoice publish failed", square_invoice_id: squareInvoice.id, details: errBody }),
         { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -298,33 +291,19 @@ Deno.serve(async (req) => {
     const publishData = await publishResp.json();
     const publishedInvoice = publishData.invoice;
 
-    // Update payments row with Square invoice details from published response. The invoice is live, so a
-    // failed save is retried, and if it still fails the answer says so (and no mail goes out with no link).
-    let updateError: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { error } = await supabase
-        .from("payments")
-        .update({
-          square_invoice_id: publishedInvoice.id,
-          square_invoice_url: publishedInvoice.public_url ?? null,
-        })
-        .eq("id", payment.id);
-      updateError = error;
-      if (!error) break;
-    }
+    // Update payments row with Square invoice details from published response
+    const { error: updateError } = await supabase
+      .from("payments")
+      .update({
+        square_invoice_id: publishedInvoice.id,
+        square_invoice_url: publishedInvoice.public_url ?? null,
+      })
+      .eq("id", payment.id);
 
     if (updateError) {
       console.error("Failed to update payment with Square details:", updateError);
+      // Non-fatal: invoice is live, payment row exists, just missing Square IDs
       console.error("RECONCILIATION NEEDED: Square invoice", publishedInvoice.id, "payment", payment.id);
-      // Run this function again for the same job: it finishes this payment (same Square invoice).
-      return new Response(
-        JSON.stringify({
-          error: "Invoice published but its link was not saved. Run this again for the job to finish.",
-          payment_id: payment.id,
-          square_invoice_id: publishedInvoice.id,
-        }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
     }
 
     // Trigger balance due email with previews and payment link
