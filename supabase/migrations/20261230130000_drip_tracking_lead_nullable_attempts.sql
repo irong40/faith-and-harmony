@@ -17,6 +17,10 @@
 --     v17), applying this file starts no mail; the rows keep failing exactly as today. Whichever
 --     part goes first, the mail waits for the other. Reason: the new function carries the opt-out
 --     check and unsubscribe link for steps 2 and 4; the edae0e5 function does not.
+--   * Apply this migration BEFORE deploying the new function, not after: with the function live and
+--     no migration, a dated post-delivery mail is held and then closed as too late on day 4, and the
+--     watchdog check that reads closed_at cannot see it yet. Undo the migration only after the function
+--     has been rolled back, for the same reason.
 --   * Rollback of the function to edae0e5 or v17 is safe for mail while this migration is live (the
 --     trigger blocks it), but undo this migration first anyway, with the block at the bottom.
 --

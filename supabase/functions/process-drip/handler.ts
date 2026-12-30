@@ -39,7 +39,7 @@ export interface DripDeps {
   db: Db;
   authorize: Authorize;
   /** null when RESEND_API_KEY is not configured. */
-  send: ((mail: OutgoingMail) => Promise<SendResult>) | null;
+  send: ((mail: OutgoingMail, idempotencyKey: string) => Promise<SendResult>) | null;
   now: () => Date;
   supabaseUrl: string;
 }
@@ -68,8 +68,33 @@ export const BATCH_LIMIT = 20;
  *   cannot keep the good ones out of the batch.
  */
 export const MAX_ATTEMPTS = 5;
+export const MAY_HAVE_BEEN_SENT_LATE =
+  'Send failed, may have been sent: no answer from Resend on the first try and its 24 hour retry window has passed. Check Resend before queueing it again';
+const MAY_HAVE_BEEN_SENT_CONFLICT =
+  'Send failed, may have been sent: Resend says this send was already made with different content. Check Resend before queueing it again';
 export const MIN_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Every mail is sent with an Idempotency-Key. Resend's documentation: "Idempotency keys are
+ * kept in the system for 24 hours" (https://resend.com/docs/dashboard/emails/idempotency-keys),
+ * up to 256 characters; the same key with a different body answers 409. A retry of a send whose
+ * answer was lost is therefore safe only inside that window and only with an identical mail.
+ * The key is the row id plus the tracking id, and a retry reuses the same tracking row, so the
+ * body (which holds the tracking pixel) is identical. A retry later than RETRY_WINDOW_MS after
+ * the first uncertain attempt is not made: the row is closed "may have been sent".
+ */
+export const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
+
+export function idempotencyKey(rowId: string, trackingId: string): string {
+  return `drip-${rowId}-${trackingId}`.slice(0, 256);
+}
+
+/** The connection was never made (refused, no route, DNS): the request cannot have reached Resend. */
+export function isConnectFailure(err: unknown): boolean {
+  const text = `${err instanceof Error ? err.name + ' ' + err.message : String(err ?? '')} ${String((err as { cause?: unknown })?.cause ?? '')}`;
+  return /(tcp connect error|connection refused|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|dns error|failed to lookup|no route to host|network is unreachable|ENETUNREACH|error trying to connect)/i.test(text);
+}
 
 /** Marker the tracking row body starts with; the database only allows an empty lead for it. */
 export const TRACKING_BODY_MARKER = '[drip-v2]';
@@ -183,8 +208,9 @@ export function lateReason(sequenceType: string, step: number, scheduledFor: unk
   if (limit === undefined) return null;
   const due = Date.parse(String(scheduledFor ?? ''));
   if (!Number.isFinite(due)) return null;
-  const lateDays = Math.floor((now.getTime() - due) / DAY_MS);
-  return lateDays > limit
+  const late = now.getTime() - due;
+  const lateDays = Math.floor(late / DAY_MS);
+  return late > limit * DAY_MS
     ? `Send failed, too late to send: due ${lateDays} days ago, wording no longer fits (limit ${limit} days)`
     : null;
 }
@@ -477,25 +503,55 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           continue;
         }
 
-        // Create tracking record
-        const { data: trackingRecord, error: trackingError } = await supabase
-          .from('email_tracking')
-          .insert({
-            lead_id: email.lead_id,
-            recipient_email: email.recipient_email,
-            subject: template.subject,
-            body: `${TRACKING_BODY_MARKER} ${email.sequence_type} step ${email.sequence_step}`,
-            status: 'sending',
-          })
-          .select('id, tracking_id')
-          .single();
+        // Tracking record. A row that is pending but already points at a tracking row had a send
+        // that may have gone out (the call threw after the mail could have been accepted). It is
+        // retried with that same tracking row, so the mail and its Idempotency-Key are identical
+        // and Resend will not mail twice, but only inside Resend's 24 hour memory of the key.
+        let trackingRecord: { id: string; tracking_id: string };
+        const resumed = Boolean(email.email_tracking_id);
+        if (email.email_tracking_id) {
+          const { data: earlier, error: earlierError } = await supabase
+            .from('email_tracking')
+            .select('id, tracking_id, created_at')
+            .eq('id', email.email_tracking_id)
+            .maybeSingle();
+          if (earlierError) {
+            await holdRow(supabase, email, 'pending', 'Earlier tracking row could not be read', now).catch(() => undefined);
+            results.failed++;
+            results.errors.push('Earlier tracking row could not be read; held');
+            continue;
+          }
+          const age = earlier ? now.getTime() - Date.parse(String(earlier.created_at)) : Infinity;
+          if (!earlier || !(age < RETRY_WINDOW_MS)) {
+            const err = await writeRow(supabase, email.id, 'pending',
+              { status: 'skipped', skip_reason: MAY_HAVE_BEEN_SENT_LATE }, { closed_at: now.toISOString() });
+            if (err) { results.failed++; results.errors.push(`Row ${email.id} could not be closed: ${err}`); }
+            else { console.error(`Closed ${email.id}: ${MAY_HAVE_BEEN_SENT_LATE}`); results.skipped++; }
+            continue;
+          }
+          trackingRecord = { id: earlier.id, tracking_id: earlier.tracking_id };
+          await supabase.from('email_tracking').update({ status: 'sending' }).eq('id', earlier.id);
+        } else {
+          const { data: created, error: trackingError } = await supabase
+            .from('email_tracking')
+            .insert({
+              lead_id: email.lead_id,
+              recipient_email: email.recipient_email,
+              subject: template.subject,
+              body: `${TRACKING_BODY_MARKER} ${email.sequence_type} step ${email.sequence_step}`,
+              status: 'sending',
+            })
+            .select('id, tracking_id')
+            .single();
 
-        if (trackingError) {
-          console.error(`Tracking record failed for ${email.id}:`, trackingError);
-          await holdRow(supabase, email, 'pending', 'Tracking record could not be saved', now);
-          results.failed++;
-          results.errors.push(`Tracking: ${trackingError.message}`);
-          continue;
+          if (trackingError) {
+            console.error(`Tracking record failed for ${email.id}:`, trackingError);
+            await holdRow(supabase, email, 'pending', 'Tracking record could not be saved', now);
+            results.failed++;
+            results.errors.push(`Tracking: ${trackingError.message}`);
+            continue;
+          }
+          trackingRecord = created;
         }
 
         // Inject tracking pixel into HTML
@@ -540,14 +596,62 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           continue;
         }
 
-        // Send via Resend
-        const { error: emailError } = await send({
-          from: `${subjectLine(brand.companyName)} <${brand.fromEmail}>`,
-          to: [email.recipient_email],
-          reply_to: brand.replyTo,
-          subject: template.subject,
-          html: htmlWithPixel,
-        });
+        // Send via Resend. The call can throw (no connection, a timeout, an error page that is not
+        // JSON). Then the mail may or may not have left; the row must not stay 'sent'.
+        let emailError: { message?: string; name?: string; statusCode?: number } | null | undefined;
+        try {
+          const result = await send({
+            from: `${subjectLine(brand.companyName)} <${brand.fromEmail}>`,
+            to: [email.recipient_email],
+            reply_to: brand.replyTo,
+            subject: template.subject,
+            html: htmlWithPixel,
+          }, idempotencyKey(email.id, trackingRecord.tracking_id));
+          emailError = result.error;
+        } catch (thrown) {
+          const why = reasonText(thrown);
+          console.error(`Send threw for ${email.id}:`, thrown instanceof Error ? thrown.name : 'error');
+          if (isConnectFailure(thrown) && !resumed) {
+            // The request never reached Resend: an ordinary hold, retried for as long as it takes.
+            await supabase.from('email_tracking').update({ status: 'failed', error_message: why }).eq('id', trackingRecord.id);
+            const errText = await holdRow(supabase, email, 'sent', `No connection: ${why}`, now);
+            if (errText) results.errors.push(`Revert: ${errText}`);
+          } else {
+            // May have been accepted. Keep the tracking row on the scheduled row and retry with the
+            // same Idempotency-Key, inside Resend's 24 hours; after that the row is closed.
+            await supabase.from('email_tracking').update({ status: 'unconfirmed', error_message: why }).eq('id', trackingRecord.id);
+            const errText = await writeRow(supabase, email.id, 'sent',
+              { status: 'pending', sent_at: null, skip_reason: `Send failed (will retry, may have been sent): ${why}` },
+              { last_failed_at: now.toISOString() });
+            if (errText) results.errors.push(`Revert: ${errText}`);
+          }
+          results.failed++;
+          results.errors.push(`Send did not complete: ${why}`);
+          continue;
+        }
+
+        if (emailError && (emailError.statusCode === 409 || emailError.name === 'invalid_idempotent_request')) {
+          // Same key, different content: an earlier try was accepted. Do not send again.
+          await supabase.from('email_tracking').update({ status: 'unconfirmed', error_message: 'Idempotency conflict' }).eq('id', trackingRecord.id);
+          const err = await writeRow(supabase, email.id, 'sent', { status: 'skipped', skip_reason: MAY_HAVE_BEEN_SENT_CONFLICT }, { closed_at: now.toISOString() });
+          results.failed++;
+          results.errors.push(err ? `Row ${email.id} could not be closed: ${err}` : 'Send already made with different content; closed');
+          continue;
+        }
+
+        if (emailError && resumed) {
+          // An earlier try of this same mail may have been accepted. Keep its tracking row on the
+          // scheduled row so the next try is identical (same key); the 23 hour window still applies.
+          const why = reasonText(emailError.message ?? 'Send refused');
+          await supabase.from('email_tracking').update({ status: 'unconfirmed', error_message: why }).eq('id', trackingRecord.id);
+          const errText = await writeRow(supabase, email.id, 'sent',
+            { status: 'pending', sent_at: null, skip_reason: `Send failed (will retry, may have been sent): ${why}` },
+            { last_failed_at: now.toISOString() });
+          if (errText) results.errors.push(`Revert: ${errText}`);
+          results.failed++;
+          results.errors.push(emailError.message ?? 'Send refused');
+          continue;
+        }
 
         if (emailError) {
           console.error(`Send failed for ${email.id}:`, emailError);
@@ -562,7 +666,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           // permanently lost. Only genuine skips (lead converted, no template)
           // are marked terminal 'skipped' above. The error is recorded for visibility.
           // Not counted yet: whether it is this row's fault is decided after the run.
-          const revertErrorText = await holdRow(supabase, email, 'sent', emailError.message, now);
+          const revertErrorText = await holdRow(supabase, email, 'sent', emailError.message ?? 'Send refused', now);
           const revertError = revertErrorText ? { message: revertErrorText } : null;
           if (!revertError && !isSystemicSendError(emailError)) deferred.push({ row: email, error: emailError });
 
@@ -574,7 +678,7 @@ export async function handleDrip(req: Request, deps: DripDeps): Promise<Response
           }
 
           results.failed++;
-          results.errors.push(emailError.message);
+          results.errors.push(emailError.message ?? 'Send refused');
           continue;
         }
 
