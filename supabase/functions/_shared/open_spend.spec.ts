@@ -94,7 +94,7 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = [], failInse
       },
       storage: {
         from: (bucket: string) => ({
-          upload: (path: string, _c: unknown, opts: Row) => (storage.uploads.push({ bucket, path, ...opts }), Promise.resolve({ error: null })),
+          upload: (path: string, content: unknown, opts: Row) => (storage.uploads.push({ bucket, path, content, ...opts }), Promise.resolve({ error: null })),
           createSignedUrl: (path: string) => (storage.signed.push(path), Promise.resolve({ data: { signedUrl: `https://signed.test/${path}` }, error: null })),
         }),
       },
@@ -938,6 +938,31 @@ Deno.test("the caller gate fails closed: a login check that throws refuses the c
   const s = mailDeps({ projects: [project] });
   assertEquals((await handleProjectStatusEmail(post(statusBody, "admin"), { ...s.deps, authorize: throwing })).status, 401);
   assertEquals([s.mails.length, s.writes.length], [0, 0]);
+});
+Deno.test("the legal name is also right in the default PDF header and in the cold-email prompt, never with an ampersand", async () => {
+  // document-generator: a PDF template with no header of its own gets the company name.
+  const t = docDeps({ document_templates: [{ ...TEMPLATE, output_format: "pdf", template_config: {} }] });
+  t.deps.db = t.db as any;
+  assertEquals((await handleDocumentGenerator(doc("?action=generate", { body: { template_code: "invoice", data: { a: 1 } }, token: "admin" }), t.deps)).status, 200);
+  const pdf = new TextDecoder().decode(t.storage.uploads[0].content);
+  assertStringIncludes(pdf, "(Faith and Harmony LLC)");
+  assertFalse(/Faith\s*(&|&amp;)\s*Harmony/.test(pdf));
+  // generate-leads: the prompt that goes to the model for a lead with an email.
+  const prompts: string[] = [];
+  const l = leadsDeps();
+  l.deps.fetcher = ((url: string, init?: RequestInit) => {
+    if (url.includes("serper")) return Promise.resolve(new Response(JSON.stringify({ places: [{ title: "Co", website: "https://co.example" }] })));
+    if (url.includes("hunter")) return Promise.resolve(new Response(JSON.stringify({ data: { emails: [{ value: "owner@co.example", confidence: 90 }] } })));
+    if (url.includes("anthropic")) {
+      prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+      return Promise.resolve(new Response(JSON.stringify({ content: [{ text: '{"subject":"s","body":"b"}' }] })));
+    }
+    return Promise.resolve(new Response("{}"));
+  }) as unknown as typeof fetch;
+  assertEquals((await handleGenerateLeads(post({ config: { cities: ["Norfolk VA"], niches: ["roofer"] } }, "admin"), l.deps)).status, 200);
+  assertEquals(prompts.length, 1);
+  assertStringIncludes(prompts[0], "Introduce Faith and Harmony's professional drone photography services");
+  assertFalse(/Faith\s*(&|&amp;)\s*Harmony/.test(prompts[0]));
 });
 Deno.test("the legal name is written 'Faith and Harmony LLC' in every mail and prompt these functions build (Adam 2026-11-27), never with an ampersand", async () => {
   const s = mailDeps({ projects: [{ ...project, status: "in_progress" }] });
