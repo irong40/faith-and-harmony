@@ -14,7 +14,7 @@ import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } 
 import { makeAuthorizer } from "./caller_auth.ts";
 import { inboxKey, isMailableAddress } from "./mail.ts";
 import type { Mail } from "./mail.ts";
-import { networkKey, releaseRateLimit, requestAddress } from "./rate_limit.ts";
+import { alertHeld, networkKey, releaseRateLimit, requestAddress } from "./rate_limit.ts";
 import type { ServiceDeps } from "./service.ts";
 import { handleGenerateLeads, LIMITS as LEAD_LIMITS } from "../generate-leads/handler.ts";
 import { handleGenerateProposal } from "../generate-proposal/handler.ts";
@@ -51,7 +51,8 @@ const post = (body: unknown, token?: string) => req("https://x.test/fn", { body,
 const REFUSED = [[undefined, 401], [ANON, 401], [" ", 401], ["pilot", 403]] as const;
 
 type Row = Record<string, any>;
-function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
+function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = [], failInsert?: { table: string; times: number }) {
+  let failsLeft = failInsert?.times ?? 0;
   const storage = { uploads: [] as Row[], signed: [] as string[] };
   const selects: string[] = [];
   return {
@@ -61,26 +62,32 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
     db: {
       from(table: string) {
         const filters: [string, unknown][] = [];
-        let lim = Infinity, inserted = false, updating: Row | null = null;
+        let lim = Infinity, inserted = false, updating: Row | null = null, written: Row | null = null;
         const match = (r: Row, k: string, v: any) => (v && typeof v === "object" && "in" in v ? v.in.includes(r[k]) : r[k] === v);
         const hits = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => match(r, k, v))).slice(0, lim);
         const q: any = {
           select: (c?: string) => (selects.push(`${table}:${c ?? ""}`), q),
           eq: (k: string, v: unknown) => (filters.push([k, v]), q),
+          gte: () => q,
           order: () => q,
           in: (k: string, vs: unknown[]) => (filters.push([k, { in: vs }]), q),
           not: () => q,
           is: () => q,
           or: () => q,
           limit: (n: number) => ((lim = n), q),
-          insert: (row: Row) => ((inserted = true), writes.push({ table, op: "insert", ...(Array.isArray(row) ? { rows: row } : row) }), q),
+          insert: (row: Row) => ((inserted = true), writes.push((written = { table, op: "insert", ...(Array.isArray(row) ? { rows: row } : row) })), q),
           // The write keeps the filters chained after it, and applies them to the stored rows when awaited.
           update: (row: Row) => ((updating = row), writes.push({ table, op: "update", ...row, filters }), q),
           single: () => Promise.resolve(inserted ? { data: { id: "new-id" }, error: null } : { data: hits()[0] ?? null, error: hits()[0] ? null : { code: "PGRST116" } }),
           maybeSingle: () => Promise.resolve({ data: hits()[0] ?? null, error: null }),
           then: (ok: (v: unknown) => unknown) => {
             if (updating) for (const r of hits()) Object.assign(r, updating);
-            return Promise.resolve({ data: inserted ? [] : hits(), error: null }).then(ok);
+            if (inserted && failInsert && failInsert.table === table && failsLeft > 0) {
+              failsLeft--;
+              if (written) written.failed = true; // recorded, but the database refused it
+              return Promise.resolve({ data: null, error: { code: "23514", message: "refused" } }).then(ok);
+            }
+            return Promise.resolve({ data: inserted ? [] : hits(), error: null, count: hits().length }).then(ok);
           },
         };
         return q;
@@ -416,14 +423,43 @@ Deno.test("governance-upload: a path cannot leave the governance folder, and onl
 });
 // ---------------------------------------------------------------- message-api
 /** A database whose rate-limit counter is shared, like the real one, and a recorder for everything else. */
-function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boolean; limiterOdd?: boolean; limiterThrows?: boolean; brokenBucket?: string; counters?: Map<string, number> } = {}) {
+function msgDb(
+  tables: Record<string, Row[]> = {},
+  opts: {
+    limiterBroken?: boolean;
+    limiterOdd?: boolean;
+    limiterThrows?: boolean;
+    brokenBucket?: string;
+    counters?: Map<string, number>;
+    failInsert?: { table: string; times: number };
+    /** The hour the fake database says it is. Tests move it to cross an hour. */
+    window?: { w: string };
+    /** Only the old take_rate_limit exists: the new migration is not applied. */
+    noWindowFunctions?: boolean;
+  } = {},
+) {
   const counters = opts.counters ?? new Map<string, number>();
-  const f = fakeDb(tables);
+  const rpcCalls: Row[] = [];
+  const clock = opts.window ?? { w: "2026-12-29T15:00:00+00:00" };
+  const f = fakeDb(tables, [], opts.failInsert);
   const db: any = {
     ...f.db,
     rpc: (name: string, a: Row) => {
+      rpcCalls.push({ name, ...a });
       if (opts.limiterThrows) return Promise.reject(new Error("network down"));
       if (opts.brokenBucket && String(a.p_bucket).includes(opts.brokenBucket)) return Promise.resolve({ data: null, error: { message: "boom" } });
+      if (name === "take_rate_limit_w" || name === "release_rate_limit_at") {
+        if (opts.noWindowFunctions) return Promise.resolve({ data: null, error: { message: "function does not exist" } });
+        if (name === "release_rate_limit_at") {
+          const k = `${a.p_bucket}|${a.p_key}|${a.p_window_start}`;
+          counters.set(k, Math.max((counters.get(k) ?? 0) - 1, 0));
+          return Promise.resolve({ data: null, error: null });
+        }
+        const k = `${a.p_bucket}|${a.p_key}|${clock.w}`;
+        const n = (counters.get(k) ?? 0) + 1;
+        counters.set(k, n);
+        return Promise.resolve({ data: { allowed: n <= a.p_max, window_start: clock.w }, error: null });
+      }
       if (name === "release_rate_limit") {
         const k = `${a.p_bucket}|${a.p_key}`;
         counters.set(k, Math.max((counters.get(k) ?? 0) - 1, 0));
@@ -438,7 +474,7 @@ function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boole
       return Promise.resolve({ data: n <= a.p_max, error: null });
     },
   };
-  return { db, counters, writes: f.writes };
+  return { db, counters, writes: f.writes, rpcCalls, clock };
 }
 function msgDeps(m: ReturnType<typeof msgDb>, notified: Row[] = []) {
   return {
@@ -486,7 +522,7 @@ Deno.test("message-api submit-message: a normal message is stored, the company i
     assertFalse(all.includes(secret), `the log holds ${secret}`);
   }
 });
-const heldAlerts = (m: ReturnType<typeof msgDb>) => m.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Requests are being held back"));
+const heldAlerts = (m: ReturnType<typeof msgDb>) => m.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Held ") && !w.failed);
 const msgBells = (m: ReturnType<typeof msgDb>) => m.writes.filter((w) => w.table === "notifications" && w.type === "message");
 Deno.test("message-api submit-message: a sixth message from one inbox is saved, its mail is held, and the team is told once", async () => {
   const m = msgDb(), notified: Row[] = [];
@@ -498,6 +534,9 @@ Deno.test("message-api submit-message: a sixth message from one inbox is saved, 
   assertEquals(notified.length, MSG.perSender); // but no mail for it
   assertEquals(heldAlerts(m).length, 1);
   assertEquals(msgBells(m).length, MSG.perSender + 1); // held by the inbox cap: the per-message bell still rings
+  // ... but silently: the live trigger mails every notification unless send_email is false, so a held message's bell must not mail.
+  assertEquals(msgBells(m).filter((w) => w.send_email === false).length, 1);
+  assertEquals(msgBells(m).filter((w) => w.send_email === undefined).length, MSG.perSender); // the ordinary bells are untouched
   // A second held message in the same hour does not raise a second alert.
   await handleMessageApi(submit({ ...goodMsg, customer_email: "cust@example.com" }, "198.51.100.78"), msgDeps(m, notified));
   assertEquals(heldAlerts(m).length, 1);
@@ -611,9 +650,186 @@ Deno.test("message-api: the caps are the stated ones, and the held-alert points 
   for (let i = 0; i < MSG.perSender + 1; i++) await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m));
   assertEquals(heldAlerts(m).map((w) => w.link), ["/admin/messages"]);
   // Giving a count back: a counter that cannot be changed is reported, not assumed done.
-  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: { message: "x" } }) }, "b", "k", 60), false);
-  assertEquals(await releaseRateLimit({ rpc: () => Promise.reject(new Error("down")) }, "b", "k", 60), false);
-  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: null }) }, "b", "k", 60), true);
+  const W = "2026-12-29T15:00:00+00:00";
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: { message: "x" } }) }, "b", "k", W), false);
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.reject(new Error("down")) }, "b", "k", W), false);
+  assertEquals(await releaseRateLimit({ rpc: () => Promise.resolve({ error: null }) }, "b", "k", W), true);
+  // Without the window the count was taken in there is nothing to give back to: nowhere, not "the current hour".
+  let called = false;
+  assertEquals(await releaseRateLimit({ rpc: () => ((called = true), Promise.resolve({ error: null })) }, "b", "k", null), false);
+  assertFalse(called);
+});
+
+// ---------------------------------------------------------------- the hourly held-requests alert (qcheck r1 findings 1, 2, 3, 5)
+const FIXED_WORDS = "may be real customers";
+Deno.test("held alert: it mails the team (send_email true), to the company inbox, as a system notice, with fixed text, a count and the list link", async () => {
+  // The count is read from the saved messages (customer messages only, not the team's replies).
+  const m = msgDb({ messages: [...Array(MSG.perSender + 3).fill({ sender_type: "user" }), { sender_type: "admin" }, { sender_type: "admin" }] }, {});
+  for (let i = 0; i < MSG.perSender + 3; i++) {
+    await handleMessageApi(submit({ ...goodMsg, customer_name: "Zed Zoe", content: "secret words 555-0100" }, `198.51.100.${i}`), msgDeps(m));
+  }
+  const [a, ...rest] = heldAlerts(m);
+  assertEquals(rest.length, 0);
+  assertEquals(a.send_email, true); // the bell alone is read days later; the alert must also mail
+  assertEquals(a.user_email, "info@faithandharmonyllc.com");
+  assertEquals(a.type, "system"); // notifications_type_check allows message|ticket-update|system|voice_order
+  assertEquals(a.link, "/admin/messages");
+  assertStringIncludes(a.body, FIXED_WORDS);
+  assertStringIncludes(a.body, "https://faithandharmonyllc.com/admin/messages");
+  assertStringIncludes(a.body, `${MSG.perSender + 3} messages were saved in the last hour`); // a count and nothing else that varies
+  const one = msgDb({ messages: [{ sender_type: "user" }] });
+  await alertHeld(one.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages", where: ["sender_type", "user"] });
+  assertStringIncludes(heldAlerts(one)[0].body, "1 message was saved in the last hour");
+  for (const personal of ["cust@example.com", "Zed Zoe", "secret words", "555-0100", "198.51.100"]) {
+    assertFalse(`${a.title} ${a.body}`.includes(personal), `the alert holds ${personal}`);
+  }
+});
+Deno.test("held alert: one slot for each kind of hold, so the overall alert and the inbox alert do not hide each other", async () => {
+  const m = msgDb();
+  // Inbox cap first: one alert.
+  for (let i = 0; i < MSG.perSender + 1; i++) await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m));
+  assertEquals(heldAlerts(m).length, 1);
+  assertStringIncludes(heldAlerts(m)[0].body, "One inbox went over its limit");
+  // Then the overall cap in the same hour: its own alert is not suppressed by the first.
+  for (let i = 0; i < MSG.overall + 2; i++) await handleMessageApi(submit({ ...goodMsg, customer_email: `n${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), msgDeps(m));
+  const kinds = heldAlerts(m).map((w) => (String(w.body).includes("hourly mail cap") ? "overall" : "inbox"));
+  assertEquals(kinds, ["inbox", "overall"]);
+  // And the other way round: each kind once an hour, however many held requests follow.
+  for (let i = 0; i < 5; i++) await handleMessageApi(submit({ ...goodMsg, customer_email: `late${i}@example.com` }, `10.9.${i}.1`), msgDeps(m));
+  await handleMessageApi(submit(goodMsg, "198.51.100.200"), msgDeps(m));
+  assertEquals(heldAlerts(m).length, 2);
+});
+Deno.test("held alert: the slot is per hour (3600 s), per function and per kind, and a new hour allows a new alert", async () => {
+  const m = msgDb();
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+  assertEquals(heldAlerts(m).length, 1);
+  // Another function in the same hour has its own slot (one alert per function, not one for all of them).
+  await alertHeld(m.db, "quote-request", "sender", "/admin/quote-requests", { table: "quote_requests", one: "quote request", many: "quote requests" });
+  assertEquals(heldAlerts(m).map((w) => w.link), ["/admin/messages", "/admin/quote-requests"]);
+  // Every slot is taken for an hour, not a day.
+  assertEquals([...new Set(m.rpcCalls.filter((c) => c.name === "take_rate_limit_w").map((c) => c.p_window_seconds))], [3600]);
+  assertEquals(m.rpcCalls.filter((c) => c.name === "take_rate_limit_w").every((c) => c.p_max === 1), true);
+  // The next hour: a new alert.
+  m.clock.w = "2026-12-29T16:00:00+00:00";
+  await alertHeld(m.db, "submit-message", "sender", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+  assertEquals(heldAlerts(m).length, 3);
+});
+Deno.test("held alert: a failed insert does not use up the hour, and the hour it was taken in is the one that is given back", async () => {
+  const m = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
+  const logs: string[] = [], orig = console.error;
+  console.error = (...a: unknown[]) => void logs.push(a.join(" "));
+  try {
+    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+    assertEquals(heldAlerts(m).length, 0); // the insert was refused
+    assert(logs.some((l) => l.includes("held alert not saved")));
+    // The slot went back to the hour it was taken from ...
+    const give = m.rpcCalls.find((c) => c.name === "release_rate_limit_at")!;
+    assertEquals(give.p_window_start, "2026-12-29T15:00:00+00:00");
+    // ... so the next held request, same hour, raises the alert.
+    await alertHeld(m.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+    assertEquals(heldAlerts(m).length, 1);
+  } finally {
+    console.error = orig;
+  }
+  // The hour turns between the take and the give-back: the new hour is not touched.
+  const n = msgDb({}, { failInsert: { table: "notifications", times: 1 } });
+  const realFrom = n.db.from;
+  n.db.from = (t: string) => ((n.clock.w = "2026-12-29T16:00:00+00:00"), realFrom(t)); // the clock moves as the insert starts
+  console.error = () => {};
+  try {
+    await alertHeld(n.db, "submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" });
+  } finally {
+    console.error = orig;
+  }
+  assertEquals(n.counters.get("submit-message:held-alert:overall|" + [...n.counters.keys()][0].split("|")[1] + "|2026-12-29T16:00:00+00:00"), undefined); // nothing in the new hour
+  assertEquals([...n.counters.values()], [0]); // the old hour's count went back to zero
+});
+Deno.test("held alert: it never throws and never blocks the save, whatever fails (counter, count, insert)", async () => {
+  const args = ["submit-message", "overall", "/admin/messages", { table: "messages", one: "message", many: "messages" }] as const;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    await alertHeld(msgDb({}, { limiterThrows: true }).db, ...args); // the counter call throws
+    await alertHeld(msgDb({}, { limiterBroken: true }).db, ...args);
+    await alertHeld(msgDb({}, { noWindowFunctions: true }).db, ...args); // the new migration is not applied
+    const noFrom = msgDb();
+    noFrom.db.from = () => {
+      throw new Error("db down");
+    };
+    await alertHeld(noFrom.db, ...args); // the insert throws
+    const noCount = msgDb();
+    const from = noCount.db.from;
+    noCount.db.from = (t: string) => {
+      if (t === "messages") throw new Error("count failed");
+      return from(t);
+    };
+    await alertHeld(noCount.db, ...args); // the count throws: the alert still goes, without a number
+    assertEquals(heldAlerts(noCount).length, 1);
+    assertStringIncludes(heldAlerts(noCount)[0].body, "Several messages were saved");
+    // And through the handler: a held message is still saved and answered when the alert cannot be written.
+    const m = msgDb({}, { failInsert: { table: "notifications", times: 99 } });
+    for (let i = 0; i < MSG.perSender + 1; i++) assertEquals((await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m))).status, 200);
+    assertEquals(m.writes.filter((w) => w.table === "messages").length, MSG.perSender + 1);
+  } finally {
+    console.error = quiet;
+  }
+});
+Deno.test("message-api submit-message: while mail is held nothing mails for that message, and the team still sees the hourly alert and the message", async () => {
+  const m = msgDb(), notified: Row[] = [];
+  for (let i = 0; i < MSG.overall + 3; i++) await handleMessageApi(submit({ ...goodMsg, customer_email: `n${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), msgDeps(m, notified));
+  const held = m.writes.filter((w) => w.table === "messages").slice(MSG.overall);
+  assertEquals(held.length, 3); // saved: that is what the team still sees in the list
+  assertEquals(notified.length, MSG.overall); // no send-message-notification mail for them
+  assertEquals(msgBells(m).length, MSG.overall); // and no bell per held message (overall cap)
+  assertEquals(heldAlerts(m).filter((a) => a.send_email === true).length, 1); // the one mailed alert
+  // Every notification written for a held message is silent; the only one that mails is the alert.
+  const mailing = m.writes.filter((w) => w.table === "notifications" && w.send_email !== false);
+  assertEquals(mailing.length, MSG.overall + 1); // the ordinary bells before the cap, plus the alert
+});
+Deno.test("message-api submit-message: dotted Gmail spellings are one inbox, so they cannot dodge the inbox cap", async () => {
+  const m = msgDb(), notified: Row[] = [];
+  const spellings = ["vic.tim@gmail.com", "v.i.c.t.i.m@gmail.com", "victim@gmail.com", "Vict.im+x@GMAIL.com", "victim@googlemail.com", "vi.ctim@googlemail.com", "v.ictim@gmail.com"];
+  for (const [i, s] of spellings.entries()) await handleMessageApi(submit({ ...goodMsg, customer_email: s }, `198.51.100.${i}`), msgDeps(m, notified));
+  assertEquals(notified.length, MSG.perSender); // the sixth and seventh spelling were held
+  assertEquals(heldAlerts(m).length, 1);
+  assertEquals(msgBells(m).filter((w) => w.send_email === false).length, spellings.length - MSG.perSender);
+});
+Deno.test("inboxKey: Gmail dots and googlemail.com are folded; other providers keep their dots", () => {
+  assertEquals(inboxKey("V.ic.tim+news@GMail.com"), "victim@gmail.com");
+  assertEquals(inboxKey("victim@googlemail.com"), "victim@gmail.com");
+  assertEquals(inboxKey("v.ictim@googlemail.com"), "victim@gmail.com");
+  assertEquals(inboxKey("pat.obrien@example.com"), "pat.obrien@example.com"); // dots mean something at other providers
+  assertEquals(inboxKey("pat.obrien@gmail.com.example.org"), "pat.obrien@gmail.com.example.org");
+  assertEquals(inboxKey("pat.o@notgmail.com"), "pat.o@notgmail.com");
+});
+Deno.test("networkKey: an IPv4-mapped address written in hex counts as its IPv4, and different ones stay different", () => {
+  assertEquals(networkKey("::ffff:cb00:7105"), "203.0.113.5");
+  assertEquals(networkKey("::FFFF:CB00:7105"), "203.0.113.5");
+  assertEquals(networkKey("0:0:0:0:0:ffff:cb00:7105"), "203.0.113.5");
+  assertEquals(networkKey("::ffff:cb00:7105"), networkKey("203.0.113.5")); // the same machine, spelled two ways
+  assertEquals(networkKey("::ffff:c633:6401"), "198.51.100.1");
+  assertEquals(networkKey("[::ffff:7f00:1]:443"), "127.0.0.1");
+  assertEquals(networkKey("::ffff:1:2"), "1.0.2.0".replace("1.0.2.0", "0.1.0.2")); // groups 0001 0002 -> 0.1.0.2
+  // Not mapped: stays a /64 and does not collapse onto an IPv4.
+  assertEquals(networkKey("::fffe:cb00:7105"), "0000:0000:0000:0000/64");
+  assertEquals(networkKey("2001:db8::ffff:cb00:7105"), "2001:0db8:0000:0000/64");
+  assertEquals(networkKey("64:ff9b::cb00:7105"), "0064:ff9b:0000:0000/64");
+  assertEquals(networkKey("::ffff:cb00:7105:1"), "0000:0000:0000:0000/64"); // 8 groups, ffff is the 5th: not a mapped address
+  assertEquals(networkKey("::ffff:999.1.1.1"), "::ffff:999.1.1.1"); // an impossible dotted tail is kept as text
+  assertEquals(networkKey("::ffff:203.0.113.5"), "203.0.113.5");
+});
+Deno.test("message-api submit-message: hex IPv4-mapped callers are limited as their IPv4, not all as one key", async () => {
+  const m = msgDb();
+  // Ten different machines, written in hex: they are ten addresses, not one.
+  for (let i = 0; i < MSG.perAddress + 3; i++) {
+    const res = await handleMessageApi(submit({ ...goodMsg, customer_email: `x${i}@example.com` }, `::ffff:cb00:71${(i + 16).toString(16)}`), msgDeps(m));
+    assertEquals(res.status, 200, String(i));
+  }
+  // The same machine, spelled in hex and dotted, shares one allowance.
+  const m2 = msgDb();
+  for (let i = 0; i < MSG.perAddress; i++) await handleMessageApi(submit({ ...goodMsg, customer_email: `y${i}@example.com` }, i % 2 ? "::ffff:cb00:7105" : "203.0.113.5"), msgDeps(m2));
+  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "y99@example.com" }, "::ffff:cb00:7105"), msgDeps(m2))).status, 429);
 });
 Deno.test("message-api submit-message: a follow-up must come from the customer the conversation belongs to", async () => {
   const conv = [{ id: ID, customer_email: "Cust@example.com" }];
@@ -659,6 +875,8 @@ export const BAD_ADDRESSES = [
   "<a@example.com>", "a@example.com,b@example.org", "a@example.com;b@example.org", "x <a@example.com>", '"a"@example.com', "a(b)@example.com", "a:b@example.com", "a\\b@example.com", "a[b]@example.com",
   "user@localhost", "a,b@example.com", "a;b@example.com", "a<b@example.com", "a>b@example.com", 'a"b@example.com', "a@b@c.com", "a@@example.com",
   "a@[127.0.0.1]", "..a@example.com", "a..b@example.com", "a.@example.com", "a@-example.com", "a@example-.com", "a@exa_mple.com", `${"a".repeat(65)}@example.com`, `a@${"b".repeat(64)}.com`, `${"a".repeat(250)}@example.com`,
+  // a comma, semicolon or bracket inside a domain label would add a second recipient to a header
+  "a@exa,mple.com", "a@example.co,m", "a@exam,ple.org", "a@example.com,org", "a@exa;mple.com", "a@exa<mple.com", "a@exa:mple.com",
 ];
 Deno.test("one shared address check: apostrophes and every other mailbox character pass, anything that could end a header or add a recipient does not", () => {
   for (const a of GOOD_ADDRESSES) assert(isMailableAddress(a), a);
