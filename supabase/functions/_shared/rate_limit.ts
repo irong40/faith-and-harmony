@@ -201,21 +201,44 @@ async function countSince(db: any, table: string, seconds: number, where?: [stri
   }
 }
 
+/** A uuid fixed by the inputs (a SHA-256 cut to uuid shape), so the same alert hour always has the same notification id. */
+async function fixedUuid(seed: string): Promise<string> {
+  const h = (await sha256Hex(seed)).slice(0, 32).split("");
+  h[12] = "4"; // version nibble
+  h[16] = "8"; // variant nibble
+  const x = h.join("");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+}
+
+const isDuplicate = (e: any) => e?.code === "23505" || /duplicate key/i.test(String(e?.message ?? ""));
+
 /**
- * Tell the team that mail for saved requests is being held back: one bell row, which the live
- * trigger also mails, at most once an hour for each function and each kind of hold. The text is
- * fixed; the only variable is a count of what was saved in the last hour. A failed insert gives
- * the hour back. Never throws, never blocks the save.
+ * Tell the team that mail for saved requests is being held back: one notification row, which the live
+ * trigger also mails, at most once per clock hour for each function and each kind of hold.
+ * The row's id is fixed by (function, kind, hour), and notifications.id is the primary key, so the
+ * database itself refuses a second row for the same hour: no counter, nothing to use up.
+ *  - an insert that fails leaves nothing behind, so the next held request tries again;
+ *  - an insert that was saved but whose answer was lost is a duplicate on the next try, which counts
+ *    as "already sent": the alert does not repeat;
+ *  - a duplicate means the hour's alert exists, and the caller just carries on.
+ * The text is fixed; the only variable is a count of what was saved in the last hour. Never throws,
+ * never blocks the save. Cost: every held request after the first makes one insert that the database
+ * refuses as a duplicate.
  */
-export async function alertHeld(db: any, fn: string, heldBy: "overall" | "sender", link: string, what: HeldKind): Promise<void> {
-  let slot: Taken | null = null;
+export async function alertHeld(
+  db: any,
+  fn: string,
+  heldBy: "overall" | "sender",
+  link: string,
+  what: HeldKind,
+  nowMs: number = Date.now(),
+): Promise<void> {
   try {
-    slot = await takeRateLimitW(db, `${fn}:held-alert:${heldBy}`, "all", 1, 3600);
-    if (slot.result === "error") console.error(`${fn}: held alert slot unreadable, no alert sent`);
-    if (slot.result !== "ok") return;
+    const id = await fixedUuid(`held-alert|${fn}|${heldBy}|${Math.floor(nowMs / 3_600_000)}`);
     const n = await countSince(db, what.table, 3600, what.where);
     const saved = n === null ? `Several ${what.many} were` : `${n} ${n === 1 ? what.one : what.many} ${n === 1 ? "was" : "were"}`;
     const { error } = await db.from("notifications").insert({
+      id,
       user_email: "info@faithandharmonyllc.com",
       type: "system", // notifications_type_check only allows message|ticket-update|system|voice_order
       title: `Held ${what.many} need an answer`,
@@ -225,9 +248,8 @@ export async function alertHeld(db: any, fn: string, heldBy: "overall" | "sender
       link,
       send_email: true,
     });
-    if (error) throw new Error("insert refused");
+    if (error && !isDuplicate(error)) throw new Error("insert refused");
   } catch (_e) {
     console.error(`${fn}: held alert not saved`);
-    if (slot?.result === "ok") await releaseRateLimit(db, `${fn}:held-alert:${heldBy}`, "all", slot.windowStart);
   }
 }
