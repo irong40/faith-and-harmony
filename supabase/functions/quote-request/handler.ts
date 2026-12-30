@@ -1,6 +1,6 @@
 // deno-lint-ignore-file no-explicit-any
 import { corsHeaders, inboxKey, isMailableAddress, subjectLine } from "../_shared/mail.ts";
-import { admitSubmission, alertHeld, requestAddress, takeRateLimit } from "../_shared/rate_limit.ts";
+import { admitSubmission, alertHeld, releaseRateLimit, requestAddress, takeRateLimitW } from "../_shared/rate_limit.ts";
 
 export interface QuoteRequestDeps {
   db: any;
@@ -159,7 +159,7 @@ export async function handleQuoteRequest(req: Request, deps: QuoteRequestDeps): 
 
     if (held && admit.heldBy) {
       console.warn(`quote-request: held (${admit.heldBy} cap), mail not sent; saved: ${quoteRow ? "yes" : "no"}`);
-      await alertHeld(supabase, "quote-request", admit.heldBy, "/admin/quote-requests");
+      await alertHeld(supabase, "quote-request", admit.heldBy, "/admin/quote-requests", { table: "quote_requests", one: "quote request", many: "quote requests" });
     }
 
     // ── Notify the team (reply-to prospect) ─────────────────────────────────
@@ -232,9 +232,17 @@ Reply directly to this email to respond to the prospect.`;
       } else if (isGeneral) {
         // quote-confirmation-email is Sentinel branded, so general leads get
         // their own plain reply. It repeats nothing the visitor typed.
-        const replyOk = deps.sendText &&
-          (await takeRateLimit(supabase, "quote-confirmation:recipient", inboxKey(email), LIMITS.repliesPerRecipient, LIMITS.replyWindowSeconds)) === "ok";
-        if (replyOk && deps.sendText) {
+        const replyKey = inboxKey(email);
+        const slot = deps.sendText
+          ? await takeRateLimitW(supabase, "quote-confirmation:recipient", replyKey, LIMITS.repliesPerRecipient, LIMITS.replyWindowSeconds)
+          : null;
+        // The reply count is for mail that went out: a refused or failed reply gives it back, to the day it was taken in.
+        const giveReplyBack = async () => {
+          if (!(await releaseRateLimit(supabase, "quote-confirmation:recipient", replyKey, slot?.windowStart ?? null))) {
+            console.error("General confirmation: a count could not be given back");
+          }
+        };
+        if (slot?.result === "ok" && deps.sendText) {
           try {
             const sent = await deps.sendText({
               from: "Faith and Harmony LLC <info@faithandharmonyllc.com>",
@@ -251,9 +259,13 @@ Faith and Harmony LLC
 Chesapeake, Virginia
 faithandharmonyllc.com`,
             });
-            if (sent && sent.error) console.warn("General confirmation refused by Resend (non-fatal)");
+            if (sent && sent.error) {
+              console.warn("General confirmation refused by Resend (non-fatal)");
+              await giveReplyBack();
+            }
           } catch (replyEx) {
             console.warn("General confirmation failed (non-fatal):", replyEx instanceof Error ? replyEx.name : "unknown");
+            await giveReplyBack();
           }
         }
       } else {
