@@ -9,10 +9,17 @@
 -- revoked. The function is SECURITY DEFINER and only the service role may call it.
 -- A window's rows are deleted by the first call after they expire.
 --
--- Apply this BEFORE deploying the new message-api. The new function refuses submit-message
--- with 503 when the counter cannot be read, so the order matters.
+-- Apply this BEFORE deploying any function that uses it (message-api, quote-confirmation-email,
+-- quote-request). message-api and quote-confirmation-email refuse with 503 when the counter
+-- cannot be read; quote-request lets the lead through.
 --
--- Undo:
+-- public.release_rate_limit() gives one call back, for a mail that Resend refused, so the
+-- same confirmation can be tried again. It is the only way a count goes down.
+--
+-- Undo (run it AFTER every function that calls these is rolled back, from both branches:
+-- message-api, quote-confirmation-email, quote-request; before that they would refuse or
+-- stop counting):
+--   drop function if exists public.release_rate_limit(text, text, integer);
 --   drop function if exists public.take_rate_limit(text, text, integer, integer);
 --   drop table if exists public.rate_limit_hits;
 
@@ -71,3 +78,31 @@ $$;
 
 revoke all on function public.take_rate_limit(text, text, integer, integer) from public, anon, authenticated;
 grant execute on function public.take_rate_limit(text, text, integer, integer) to service_role;
+
+-- Gives back one call in the CURRENT window (never below zero). A call taken just before a window
+-- ended and given back just after finds the new window; that is harmless, the new window starts
+-- at zero anyway.
+create or replace function public.release_rate_limit(
+  p_bucket text,
+  p_key text,
+  p_window_seconds integer
+) returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_window timestamptz;
+begin
+  if p_bucket is null or p_key is null or p_window_seconds is null or p_window_seconds < 1 then
+    raise exception 'release_rate_limit: bad arguments';
+  end if;
+  v_window := to_timestamp(floor(extract(epoch from clock_timestamp()) / p_window_seconds) * p_window_seconds);
+  update public.rate_limit_hits
+     set hits = greatest(hits - 1, 0)
+   where bucket = p_bucket and key_hash = p_key and window_start = v_window;
+end;
+$$;
+
+revoke all on function public.release_rate_limit(text, text, integer) from public, anon, authenticated;
+grant execute on function public.release_rate_limit(text, text, integer) to service_role;

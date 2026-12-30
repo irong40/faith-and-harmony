@@ -1,6 +1,6 @@
 // deno-lint-ignore-file no-explicit-any
-import { isUuid } from "../_shared/mail.ts";
-import { requestAddress, takeRateLimit } from "../_shared/rate_limit.ts";
+import { inboxKey, isMailableAddress, isUuid } from "../_shared/mail.ts";
+import { admitSubmission, alertHeld, requestAddress } from "../_shared/rate_limit.ts";
 
 export const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -15,7 +15,11 @@ interface MarkReadRequest {
   message_ids: string[];
 }
 
-/** submit-message is public, so it is bounded: input sizes, and how often one sender, one network address and everyone together may call. */
+/**
+ * submit-message is public, so it is bounded: input sizes, and how often one inbox, one network
+ * address (an IPv6 counts by its /64) and everyone together may call. Only the network address
+ * refuses a message. The inbox and overall caps still save the message and hold back the mail.
+ */
 export const LIMITS = {
   email: 254,
   name: 100,
@@ -39,7 +43,6 @@ export interface MessageApiDeps {
   serviceKey: string;
 }
 
-const EMAIL = /^[^\s@<>"',;()]+@[^\s@<>"',;()]+\.[^\s@<>"',;()]+$/;
 const APP_CODE = /^[A-Za-z0-9_.-]+$/;
 
 const bearer = (req: Request) => (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -56,7 +59,7 @@ type Checked = { ok: true; value: { conversation_id?: string; customer_email: st
 export function checkSubmit(body: any): Checked {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "JSON object required" };
   const { conversation_id, customer_email, customer_name, subject, content, app_code } = body;
-  if (typeof customer_email !== "string" || customer_email.length > LIMITS.email || !EMAIL.test(customer_email.trim())) {
+  if (typeof customer_email !== "string" || customer_email.length > LIMITS.email || !isMailableAddress(customer_email.trim())) {
     return { ok: false, error: "a valid customer_email is required" };
   }
   if (typeof customer_name !== "string" || !customer_name.trim() || customer_name.length > LIMITS.name) {
@@ -117,19 +120,17 @@ export async function handleMessageApi(req: Request, deps: MessageApiDeps): Prom
       if (!checked.ok) return reply(400, { error: checked.error });
       const body = checked.value;
 
-      // Limits first, cheapest refusal first: one sender, one address, then everyone.
-      // A call refused early does not use up the later counters.
-      const ip = requestAddress(req);
-      const gates: Array<[string, string, number]> = [["sender", body.customer_email.toLowerCase(), LIMITS.perSender]];
-      if (ip) gates.push(["address", ip, LIMITS.perAddress]);
-      gates.push(["overall", "all", LIMITS.overall]);
-      for (const [bucket, key, max] of gates) {
-        const got = await takeRateLimit(supabase, `submit-message:${bucket}`, key, max, LIMITS.windowSeconds);
-        if (got === "limited") {
-          return reply(429, { error: "Too many messages. Please try again later." }, { "Retry-After": String(LIMITS.windowSeconds) });
-        }
-        if (got === "error") return reply(503, { error: "Please try again later." });
-      }
+      // Limits first. Only the caller's own network address can be refused, so nobody can use
+      // up another person's allowance. When the overall or the per-inbox cap is hit the message
+      // is still saved; the mail for it is held and the team is told (see admitSubmission).
+      const admit = await admitSubmission(
+        supabase,
+        "submit-message",
+        { address: requestAddress(req), inbox: inboxKey(body.customer_email) },
+        { perAddress: LIMITS.perAddress, overall: LIMITS.overall, perSender: LIMITS.perSender, windowSeconds: LIMITS.windowSeconds },
+      );
+      if (admit.refuse) return reply(429, { error: "Too many messages. Please try again later." }, { "Retry-After": String(LIMITS.windowSeconds) });
+      if (admit.unreadable) return reply(503, { error: "Please try again later." });
 
       let conversationId = body.conversation_id;
 
@@ -195,8 +196,14 @@ export async function handleMessageApi(req: Request, deps: MessageApiDeps): Prom
 
       console.log("Message created:", message.id);
 
+      if (admit.heldBy) {
+        // Saved, but no mail. Held by the overall cap, the bell is one hourly alert instead of one per message.
+        console.warn(`submit-message: held (${admit.heldBy} cap), mail not sent`);
+        await alertHeld(supabase, "submit-message", admit.heldBy, "/admin/messages");
+      }
+
       // Create notification for admin
-      const { error: notifError } = await supabase.from("notifications").insert({
+      const { error: notifError } = admit.heldBy === "overall" ? { error: null } : await supabase.from("notifications").insert({
         user_email: "info@faithandharmonyllc.com",
         type: "message",
         title: `New message from ${body.customer_name}`,
@@ -209,25 +216,27 @@ export async function handleMessageApi(req: Request, deps: MessageApiDeps): Prom
       }
 
       // Trigger email notification
-      try {
-        const emailResponse = await deps.fetcher(`${deps.supabaseUrl}/functions/v1/send-message-notification`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${deps.serviceKey}`,
-          },
-          body: JSON.stringify({
-            type: "new_user_message",
-            conversation_id: conversationId,
-            sender_name: body.customer_name,
-            sender_email: body.customer_email,
-            content: body.content,
-            subject: body.subject,
-          }),
-        });
-        console.log("Email notification response:", emailResponse.status);
-      } catch (_emailError) {
-        console.error("Error sending email notification");
+      if (!admit.heldBy) {
+        try {
+          const emailResponse = await deps.fetcher(`${deps.supabaseUrl}/functions/v1/send-message-notification`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${deps.serviceKey}`,
+            },
+            body: JSON.stringify({
+              type: "new_user_message",
+              conversation_id: conversationId,
+              sender_name: body.customer_name,
+              sender_email: body.customer_email,
+              content: body.content,
+              subject: body.subject,
+            }),
+          });
+          console.log("Email notification response:", emailResponse.status);
+        } catch (_emailError) {
+          console.error("Error sending email notification");
+        }
       }
 
       return reply(200, { success: true, conversation_id: conversationId, message });

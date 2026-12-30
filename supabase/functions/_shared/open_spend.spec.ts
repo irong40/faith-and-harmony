@@ -12,7 +12,9 @@ import "../governance-upload/index.ts";
 import "../message-api/index.ts";
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { makeAuthorizer } from "./caller_auth.ts";
+import { inboxKey, isMailableAddress } from "./mail.ts";
 import type { Mail } from "./mail.ts";
+import { networkKey, requestAddress } from "./rate_limit.ts";
 import type { ServiceDeps } from "./service.ts";
 import { handleGenerateLeads, LIMITS as LEAD_LIMITS } from "../generate-leads/handler.ts";
 import { handleGenerateProposal } from "../generate-proposal/handler.ts";
@@ -57,7 +59,7 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
     db: {
       from(table: string) {
         const filters: [string, unknown][] = [];
-        let lim = Infinity, inserted = false;
+        let lim = Infinity, inserted = false, updating: Row | null = null;
         const match = (r: Row, k: string, v: any) => (v && typeof v === "object" && "in" in v ? v.in.includes(r[k]) : r[k] === v);
         const hits = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => match(r, k, v))).slice(0, lim);
         const q: any = {
@@ -70,10 +72,14 @@ function fakeDb(tables: Record<string, Row[]> = {}, writes: Row[] = []) {
           or: () => q,
           limit: (n: number) => ((lim = n), q),
           insert: (row: Row) => ((inserted = true), writes.push({ table, op: "insert", ...(Array.isArray(row) ? { rows: row } : row) }), q),
-          update: (row: Row) => (writes.push({ table, op: "update", ...row }), q),
+          // The write keeps the filters chained after it, and applies them to the stored rows when awaited.
+          update: (row: Row) => ((updating = row), writes.push({ table, op: "update", ...row, filters }), q),
           single: () => Promise.resolve(inserted ? { data: { id: "new-id" }, error: null } : { data: hits()[0] ?? null, error: hits()[0] ? null : { code: "PGRST116" } }),
           maybeSingle: () => Promise.resolve({ data: hits()[0] ?? null, error: null }),
-          then: (ok: (v: unknown) => unknown) => Promise.resolve({ data: inserted ? [] : hits(), error: null }).then(ok),
+          then: (ok: (v: unknown) => unknown) => {
+            if (updating) for (const r of hits()) Object.assign(r, updating);
+            return Promise.resolve({ data: inserted ? [] : hits(), error: null }).then(ok);
+          },
         };
         return q;
       },
@@ -398,12 +404,18 @@ Deno.test("governance-upload: a path cannot leave the governance folder, and onl
 });
 // ---------------------------------------------------------------- message-api
 /** A database whose rate-limit counter is shared, like the real one, and a recorder for everything else. */
-function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boolean; limiterOdd?: boolean; counters?: Map<string, number> } = {}) {
+function msgDb(tables: Record<string, Row[]> = {}, opts: { limiterBroken?: boolean; limiterOdd?: boolean; limiterThrows?: boolean; counters?: Map<string, number> } = {}) {
   const counters = opts.counters ?? new Map<string, number>();
   const f = fakeDb(tables);
   const db: any = {
     ...f.db,
     rpc: (name: string, a: Row) => {
+      if (opts.limiterThrows) return Promise.reject(new Error("network down"));
+      if (name === "release_rate_limit") {
+        const k = `${a.p_bucket}|${a.p_key}`;
+        counters.set(k, Math.max((counters.get(k) ?? 0) - 1, 0));
+        return Promise.resolve({ data: null, error: null });
+      }
       if (name !== "take_rate_limit") return Promise.resolve({ data: null, error: { message: "no such function" } });
       if (opts.limiterOdd) return Promise.resolve({ data: null, error: null });
       if (opts.limiterBroken) return Promise.resolve({ data: null, error: { message: "function does not exist" } });
@@ -461,40 +473,118 @@ Deno.test("message-api submit-message: a normal message is stored, the company i
     assertFalse(all.includes(secret), `the log holds ${secret}`);
   }
 });
-Deno.test("message-api submit-message: one sender is limited, and another sender is not", async () => {
-  const m = msgDb();
-  for (let i = 0; i < MSG.perSender; i++) assertEquals((await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m))).status, 200);
-  const over = await handleMessageApi(submit({ ...goodMsg, customer_email: "CUST@example.com" }, "198.51.100.77"), msgDeps(m));
-  assertEquals(over.status, 429);
-  assertEquals(over.headers.get("Retry-After"), String(MSG.windowSeconds));
-  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "other@example.com" }, "198.51.100.78"), msgDeps(m))).status, 200);
+const heldAlerts = (m: ReturnType<typeof msgDb>) => m.writes.filter((w) => w.table === "notifications" && String(w.title).startsWith("Requests are being held back"));
+const msgBells = (m: ReturnType<typeof msgDb>) => m.writes.filter((w) => w.table === "notifications" && w.type === "message");
+Deno.test("message-api submit-message: a sixth message from one inbox is saved, its mail is held, and the team is told once", async () => {
+  const m = msgDb(), notified: Row[] = [];
+  for (let i = 0; i < MSG.perSender; i++) assertEquals((await handleMessageApi(submit(goodMsg, `198.51.100.${i}`), msgDeps(m, notified))).status, 200);
+  assertEquals(notified.length, MSG.perSender);
+  const over = await handleMessageApi(submit({ ...goodMsg, customer_email: "CUST@example.com" }, "198.51.100.77"), msgDeps(m, notified));
+  assertEquals(over.status, 200); // saved: a stranger who types a customer's address cannot stop that customer's message
+  assert(m.writes.filter((w) => w.table === "messages").length === MSG.perSender + 1);
+  assertEquals(notified.length, MSG.perSender); // but no mail for it
+  assertEquals(heldAlerts(m).length, 1);
+  assertEquals(msgBells(m).length, MSG.perSender + 1); // held by the inbox cap: the per-message bell still rings
+  // A second held message in the same hour does not raise a second alert.
+  await handleMessageApi(submit({ ...goodMsg, customer_email: "cust@example.com" }, "198.51.100.78"), msgDeps(m, notified));
+  assertEquals(heldAlerts(m).length, 1);
+  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "other@example.com" }, "198.51.100.79"), msgDeps(m, notified))).status, 200);
+  assertEquals(notified.length, MSG.perSender + 1); // another inbox is not held
 });
-Deno.test("message-api submit-message: one network address is limited whatever email it claims", async () => {
+Deno.test("message-api submit-message: plus-tagged spellings are one inbox for the limit, and mail still goes to what was typed", async () => {
+  const m = msgDb(), notified: Row[] = [];
+  for (let i = 0; i < MSG.perSender + 2; i++) await handleMessageApi(submit({ ...goodMsg, customer_email: `victim+${i}@example.com` }, `198.51.100.${i}`), msgDeps(m, notified));
+  assertEquals(notified.length, MSG.perSender); // the sixth and seventh spelling were held
+  assertEquals(notified[0].body.sender_email, "victim+0@example.com"); // as typed
+  assertEquals(m.writes.filter((w) => w.table === "conversations").map((w) => w.customer_email)[1], "victim+1@example.com");
+  assertEquals(inboxKey("Victim+x@Example.COM"), "victim@example.com");
+  assertEquals(inboxKey("+only@example.com"), "+only@example.com"); // nothing before the plus: keep it
+  assertEquals(inboxKey("a@b.com"), "a@b.com");
+});
+Deno.test("message-api submit-message: one network address is refused over its cap, whatever email it claims; others are not", async () => {
   const m = msgDb();
   for (let i = 0; i < MSG.perAddress; i++) assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: `u${i}@example.com` }, "192.0.2.1"), msgDeps(m))).status, 200);
-  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "u99@example.com" }, "192.0.2.1"), msgDeps(m))).status, 429);
+  const before = m.writes.length;
+  const over = await handleMessageApi(submit({ ...goodMsg, customer_email: "u99@example.com" }, "192.0.2.1"), msgDeps(m));
+  assertEquals(over.status, 429);
+  assertEquals(over.headers.get("Retry-After"), String(MSG.windowSeconds));
+  assertEquals(m.writes.length, before); // nothing saved for the refused call
   assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "u98@example.com" }, "192.0.2.2"), msgDeps(m))).status, 200);
 });
-Deno.test("message-api submit-message: everyone together is limited, and the count is shared across instances", async () => {
-  const counters = new Map<string, number>();
-  let allowed = 0, refused = 0;
-  for (let i = 0; i < MSG.overall + 5; i++) {
-    // A new database client and new deps every call, like a new function instance each time.
-    const res = await handleMessageApi(submit({ ...goodMsg, customer_email: `n${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), msgDeps(msgDb({}, { counters })));
-    res.status === 200 ? allowed++ : refused++;
-  }
-  assertEquals([allowed, refused], [MSG.overall, 5]);
-});
-Deno.test("message-api submit-message: a call refused early does not use up the overall count, and a broken counter refuses", async () => {
+Deno.test("message-api submit-message: an IPv6 caller counts by its /64, so rotating the last 64 bits does not help", async () => {
   const m = msgDb();
-  for (let i = 0; i < MSG.perSender + 3; i++) await handleMessageApi(submit(goodMsg, "192.0.2.50"), msgDeps(m));
-  assertEquals(overall(m), MSG.perSender); // only the calls that got past the sender check
+  for (let i = 0; i < MSG.perAddress; i++) {
+    assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: `v${i}@example.com` }, `2001:db8:1:2:${i}::${i + 1}`), msgDeps(m))).status, 200);
+  }
+  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "v99@example.com" }, "2001:db8:1:2:ffff:ffff:ffff:ffff"), msgDeps(m))).status, 429);
+  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "v98@example.com" }, "2001:db8:1:3::1"), msgDeps(m))).status, 200); // the next /64 is another network
+});
+Deno.test("networkKey and requestAddress: IPv6 by /64, IPv4-mapped as IPv4, the first forwarded address, the platform header first", () => {
+  assertEquals(networkKey("2001:db8:1:2:3:4:5:6"), "2001:0db8:0001:0002/64");
+  assertEquals(networkKey("2001:DB8:1:2::9"), "2001:0db8:0001:0002/64");
+  assertEquals(networkKey("2001:db8::1"), "2001:0db8:0000:0000/64");
+  assertEquals(networkKey("::1"), "0000:0000:0000:0000/64");
+  assertEquals(networkKey("[2001:db8:1:2::7]:443"), "2001:0db8:0001:0002/64");
+  assertEquals(networkKey("fe80::1%eth0"), "fe80:0000:0000:0000/64");
+  assertEquals(networkKey("::ffff:203.0.113.5"), "203.0.113.5");
+  assertEquals(networkKey("203.0.113.5:8080"), "203.0.113.5");
+  assertEquals(networkKey("203.0.113.5"), "203.0.113.5");
+  assertEquals(networkKey("1:2:3:4:5:6:7:8:9"), "1:2:3:4:5:6:7:8:9"); // not an address: kept as text, not crashed on
+  assertEquals(networkKey("a".repeat(100)).length, 64);
+  const hdr = (h: Record<string, string>) => requestAddress(new Request("https://x.test/", { headers: h }));
+  assertEquals(hdr({ "x-forwarded-for": "198.51.100.1, 10.0.0.1, 10.0.0.2" }), "198.51.100.1");
+  assertEquals(hdr({ "cf-connecting-ip": "203.0.113.9", "x-forwarded-for": "198.51.100.1" }), "203.0.113.9");
+  assertEquals(hdr({}), null);
+});
+Deno.test("message-api submit-message: when everyone together hits the cap, messages are still saved and held, and the table does not grow", async () => {
+  const counters = new Map<string, number>();
+  const logs: string[] = [], orig = console.warn;
+  console.warn = (...a: unknown[]) => void logs.push(a.join(" "));
+  let m!: ReturnType<typeof msgDb>, notified: Row[] = [], saved = 0, refused = 0;
+  try {
+    m = msgDb({}, { counters });
+    for (let i = 0; i < MSG.overall + 40; i++) {
+      // Every call from a fresh network block and a fresh inbox, like a flood from many machines.
+      const res = await handleMessageApi(submit({ ...goodMsg, customer_email: `n${i}@example.com` }, `10.${i >> 8}.${i & 255}.1`), msgDeps(m, notified));
+      res.status === 200 ? saved++ : refused++;
+    }
+    // A real customer arrives in the middle of the flood.
+    const real = await handleMessageApi(submit({ ...goodMsg, customer_email: "real@example.com" }, "198.18.0.1"), msgDeps(m, notified));
+    assertEquals(real.status, 200);
+  } finally {
+    console.warn = orig;
+  }
+  assertEquals([saved, refused], [MSG.overall + 40, 0]);
+  assertEquals(m.writes.filter((w) => w.table === "messages").length, MSG.overall + 41);
+  assertEquals(notified.length, MSG.overall); // the mail stops at the cap
+  assertEquals(heldAlerts(m).length, 1);
+  assertEquals(msgBells(m).length, MSG.overall); // no per-message bell once held by the overall cap
+  assert(logs.some((l) => l.includes("held (overall cap)")));
+  assertFalse(logs.join("\n").includes("example.com")); // the log line names no person
+  // Held calls added no per-inbox counter: address rows + the sender rows of the calls that were not held + a few fixed ones.
+  const senderRows = [...counters.keys()].filter((k) => k.startsWith("submit-message:sender")).length;
+  assertEquals(senderRows, MSG.overall);
+});
+Deno.test("message-api submit-message: 1000 calls from one blocked address leave a few counter rows, not 1000", async () => {
+  const m = msgDb();
+  let ok = 0;
+  for (let i = 0; i < 1000; i++) ok += (await handleMessageApi(submit({ ...goodMsg, customer_email: `made-up-${i}@example.com` }, "192.0.2.77"), msgDeps(m))).status === 200 ? 1 : 0;
+  assertEquals(ok, MSG.perAddress);
+  assert(m.counters.size <= MSG.perAddress + 3, `${m.counters.size} counter rows`); // address + overall + one per accepted inbox
+});
+Deno.test("message-api submit-message: a refused call at the address does not use the overall or inbox counters", async () => {
+  const m = msgDb();
+  for (let i = 0; i < MSG.perAddress + 5; i++) await handleMessageApi(submit(goodMsg, "192.0.2.50"), msgDeps(m));
+  assertEquals(overall(m), MSG.perAddress); // the five refused at the address did not count
   const broken = msgDb({}, { limiterBroken: true });
   assertEquals((await handleMessageApi(submit(goodMsg), msgDeps(broken))).status, 503);
   assertEquals(broken.writes.length, 0);
   const odd = msgDb({}, { limiterOdd: true }); // an answer that is not true or false is not a yes
   assertEquals((await handleMessageApi(submit(goodMsg), msgDeps(odd))).status, 503);
   assertEquals(odd.writes.length, 0);
+  const thrown = msgDb({}, { limiterThrows: true }); // a counter call that throws is not a yes either
+  assertEquals((await handleMessageApi(submit(goodMsg), msgDeps(thrown))).status, 503);
+  assertEquals(thrown.writes.length, 0);
 });
 Deno.test("message-api submit-message: a follow-up must come from the customer the conversation belongs to", async () => {
   const conv = [{ id: ID, customer_email: "Cust@example.com" }];
@@ -530,6 +620,31 @@ Deno.test("message-api submit-message: input length caps and types", async () =>
   const bad = await handleMessageApi(new Request("https://x.test/functions/v1/message-api/submit-message", { method: "POST", body: "{not json" }), msgDeps(msgDb()));
   assertEquals(bad.status, 400);
 });
+export const GOOD_ADDRESSES = [
+  "pat.o'brien@example.com", "a+b@example.org", "first.last@sub.example.co.uk", "o'neil+tag@example.com", "a&b@example.com", "x_y-z@ex-ample.com",
+  "user/dept=ops@example.com", "{curly}@example.com", "~tilde!@example.com", "#hash$@example.com", "UPPER@EXAMPLE.COM", "josé@example.com", "用户@例子.广告", "a%b@example.com",
+];
+export const BAD_ADDRESSES = [
+  "", "no at sign", "a@b", "a@@b.com", "a@b@c.com", "@example.com", "a@.com", "a@com.", "a@exa mple.com", " a@example.com", "a@example.com ", "a b@example.com",
+  "a@example.com\r\nBcc: x@evil.test", "a@example.com\nBcc: x@evil.test", "a\r@example.com", "a@example.com\u2028", "a\u0085@example.com", "a\u2029@example.com", "a\0@example.com", "a\t@example.com",
+  "<a@example.com>", "a@example.com,b@example.org", "a@example.com;b@example.org", "x <a@example.com>", '"a"@example.com', "a(b)@example.com", "a:b@example.com", "a\\b@example.com", "a[b]@example.com",
+  "a@[127.0.0.1]", "..a@example.com", "a..b@example.com", "a.@example.com", "a@-example.com", "a@example-.com", "a@exa_mple.com", `${"a".repeat(65)}@example.com`, `a@${"b".repeat(64)}.com`, `${"a".repeat(250)}@example.com`,
+];
+Deno.test("one shared address check: apostrophes and every other mailbox character pass, anything that could end a header or add a recipient does not", () => {
+  for (const a of GOOD_ADDRESSES) assert(isMailableAddress(a), a);
+  for (const a of BAD_ADDRESSES) assertFalse(isMailableAddress(a), JSON.stringify(a));
+  for (const v of [null, undefined, 5, {}, ["a@example.com"]]) assertFalse(isMailableAddress(v));
+});
+Deno.test("message-api submit-message: an address with an apostrophe is accepted; a header-injection address is not, and nothing is saved", async () => {
+  const m = msgDb(), notified: Row[] = [];
+  assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: "pat.o'brien@example.com" }), msgDeps(m, notified))).status, 200);
+  assertEquals(notified[0].body.sender_email, "pat.o'brien@example.com");
+  for (const bad of ["a@example.com\r\nBcc: x@evil.test", "a@example.com,b@example.org", "<a@example.com>"]) {
+    const n = msgDb();
+    assertEquals((await handleMessageApi(submit({ ...goodMsg, customer_email: bad }), msgDeps(n))).status, 400);
+    assertEquals([n.writes.length, n.counters.size], [0, 0]);
+  }
+});
 Deno.test("message-api: get-messages and mark-read still need a real signed-in user and read only their own", async () => {
   const m = msgDb({ conversations: [{ id: ID, customer_email: "cust@example.com", messages: [] }, { id: OTHER, customer_email: "other@example.com", messages: [] }] });
   for (const action of ["get-messages", "mark-read"]) {
@@ -544,6 +659,47 @@ Deno.test("message-api: get-messages and mark-read still need a real signed-in u
   assertEquals(mismatch.status, 403);
   assertEquals((await handleMessageApi(req("https://x.test/functions/v1/message-api/mark-read", { body: { message_ids: ["m1"] }, token: "cust" }), msgDeps(m))).status, 200);
   assertEquals((await handleMessageApi(req("https://x.test/functions/v1/message-api/mark-read", { body: { message_ids: [] }, token: "cust" }), msgDeps(m))).status, 400);
+});
+
+Deno.test("message-api mark-read: only messages in the caller's own conversations change, another user's message ids are ignored", async () => {
+  const messages = [
+    { id: "m-mine", conversation_id: ID, read_at: null },
+    { id: "m-theirs", conversation_id: OTHER, read_at: null },
+  ];
+  const m = msgDb({ conversations: [{ id: ID, customer_email: "cust@example.com" }, { id: OTHER, customer_email: "other@example.com" }], messages });
+  const res = await handleMessageApi(req("https://x.test/functions/v1/message-api/mark-read", { body: { message_ids: ["m-mine", "m-theirs"] }, token: "cust" }), msgDeps(m));
+  assertEquals(res.status, 200);
+  assertEquals(messages.map((r) => [r.id, r.read_at !== null]), [["m-mine", true], ["m-theirs", false]]);
+});
+Deno.test("the caller gate fails closed: a login check that throws refuses the call and starts nothing", async () => {
+  const throwing = () => Promise.reject(new Error("auth backend down"));
+  const t = leadsDeps();
+  assertEquals((await handleGenerateLeads(post({ config: {} }, "admin"), { ...t.deps, authorize: throwing })).status, 401);
+  assertEquals([t.calls.length, t.writes.length], [0, 0]);
+  const p = proposalDeps();
+  assertEquals((await handleGenerateProposal(post(proposalBody, "admin"), { ...p.deps, authorize: throwing })).status, 401);
+  assertEquals(p.calls.length, 0);
+  const s = mailDeps({ projects: [project] });
+  assertEquals((await handleProjectStatusEmail(post(statusBody, "admin"), { ...s.deps, authorize: throwing })).status, 401);
+  assertEquals([s.mails.length, s.writes.length], [0, 0]);
+});
+Deno.test("the legal name is written 'Faith and Harmony LLC' in every mail and prompt these functions build (Adam 2026-11-27), never with an ampersand", async () => {
+  const s = mailDeps({ projects: [{ ...project, status: "in_progress" }] });
+  await handleProjectStatusEmail(post({ projectId: ID, newStatus: "complete" }, "admin"), s.deps);
+  const i = mailDeps({ invoices: [invoice] });
+  await handleServiceInvoiceEmail(post({ invoiceId: ID }, "admin"), i.deps);
+  const p = proposalDeps();
+  await handleGenerateProposal(post(proposalBody, "admin"), p.deps);
+  const text = [s.mails[0].html, s.mails[0].from, i.mails[0].html, i.mails[0].from, p.calls[0].body.messages[0].content].join("\n");
+  assertFalse(/Faith\s*(&|&amp;)\s*Harmony/.test(text));
+  assertStringIncludes(s.mails[0].from, "Faith and Harmony <projects@");
+  assertStringIncludes(s.mails[0].html, "Thank you for choosing Faith and Harmony!");
+  assertStringIncludes(s.mails[0].html, "Faith and Harmony LLC<br>");
+  assertStringIncludes(i.mails[0].from, "Faith and Harmony <invoices@");
+  assertStringIncludes(i.mails[0].html, "Faith and Harmony LLC");
+  assertStringIncludes(p.calls[0].body.messages[0].content, "for Faith and Harmony LLC,");
+  // The status mail loads the customer join that main had lost (live behaviour kept).
+  assertEquals(s.mails[0].to, "client@example.com");
 });
 
 // ---------------------------------------------------------------- real wiring: the deployed index.ts files
