@@ -244,3 +244,29 @@ describe('parseFlightLogExport', () => {
     expect(parseFlightLogExport('Date,Location\n2026-01-02,Field\n').ok).toBe(false);
   });
 });
+
+describe('AirData history is not a maintenance decision', () => {
+  it.each([
+    ['later service day', '2026-10-15T12:00:00Z'],
+    ['same service day, saved later', '2026-10-01T12:00:00Z'],
+  ])('preserves open issues and the existing schedule: %s', (_label, performed_at) => {
+    const manual = entry({
+      id: 'manual', maintenance_type: 'service', open_issues: 'TEST airframe issue',
+      next_due_date: '2026-11-05', next_due_flight_hours: 10,
+    });
+    const imported = {
+      ...entry({
+        id: 'imported', maintenance_type: 'service', description: 'AirData TEST service',
+        performed_at, created_at: '2026-11-20T12:00:00Z',
+      }), airdata_imported: true,
+    };
+    for (const logs of [[manual, imported], [imported, manual]]) {
+      const s = summarizeAircraft(A, logs, [reading({})], TODAY);
+      expect(s.lastService).toContain('AirData TEST service');
+      expect.soft(s.openIssues).toEqual([{ date: '2026-10-01', text: 'TEST airframe issue' }]);
+      expect.soft(s.upcoming.map(({ basis, status }) => [basis, status])).toEqual([
+        ['date', 'overdue'], ['flight hours', 'overdue'],
+      ]);
+    }
+  });
+});

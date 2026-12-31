@@ -2190,6 +2190,7 @@ export type Database = {
       }
       maintenance_log: {
         Row: {
+          airdata_imported: boolean
           cost_cents: number | null
           created_at: string
           description: string | null
@@ -2213,6 +2214,7 @@ export type Database = {
           results: string | null
         }
         Insert: {
+          airdata_imported?: boolean
           cost_cents?: number | null
           created_at?: string
           description?: string | null
@@ -2236,6 +2238,7 @@ export type Database = {
           results?: string | null
         }
         Update: {
+          airdata_imported?: boolean
           cost_cents?: number | null
           created_at?: string
           description?: string | null

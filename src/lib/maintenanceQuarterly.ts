@@ -129,14 +129,16 @@ export function compareOldestFirst(a: Ordered, b: Ordered): number {
 /**
  * The newest entry per event type + component, from a history sorted newest
  * first. An older entry of the same kind is superseded by the newer one, so its
- * next-due values no longer apply. Used by the quarterly view and the print.
+ * next-due values no longer apply. AirData imports are historical evidence
+ * only and cannot supersede a schedule. Used by quarterly view and print.
  */
-export function newestPerTypeAndComponent<T extends Pick<MaintenanceLogEntry, 'maintenance_type' | 'component_id'>>(
+export function newestPerTypeAndComponent<T extends Pick<MaintenanceLogEntry, 'maintenance_type' | 'component_id' | 'airdata_imported'>>(
   historyNewestFirst: T[]
 ): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
   for (const e of historyNewestFirst) {
+    if (e.airdata_imported) continue;
     const key = `${e.maintenance_type}|${e.component_id ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -145,9 +147,9 @@ export function newestPerTypeAndComponent<T extends Pick<MaintenanceLogEntry, 'm
   return out;
 }
 
-/** True for rows written by the aircraft maintenance form, which has the open-issues field. */
-export function canRecordOpenIssues(e: Pick<MaintenanceLogEntry, 'aircraft_id'>): boolean {
-  return Boolean(e.aircraft_id);
+/** Imports link to the aircraft for history, but cannot close or replace an issue. */
+export function canRecordOpenIssues(e: Pick<MaintenanceLogEntry, 'aircraft_id' | 'airdata_imported'>): boolean {
+  return Boolean(e.aircraft_id) && !e.airdata_imported;
 }
 
 /**
@@ -298,7 +300,7 @@ export function parseCsv(text: string): string[][] {
   let row: string[] = [];
   let field = '';
   let quoted = false;
-  const src = text.replace(/^﻿/, '');
+  const src = text.replace(/^\uFEFF/, '');
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (quoted) {

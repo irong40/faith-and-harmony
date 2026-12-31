@@ -1,5 +1,6 @@
+import { webcrypto } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -15,7 +16,7 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     from: vi.fn((table: string) => {
       const chain: Record<string, unknown> = {};
-      const filters: [string, unknown][] = [];
+      const filters: [string, unknown][] = []; let writeResponse: Record<string, unknown>[] | undefined;
       for (const m of ["select", "or", "order", "limit"]) chain[m] = () => chain;
       // .eq filters like PostgREST does, so a status filter in a hook is visible to the test.
       chain.eq = (col: string, val: unknown) => {
@@ -24,13 +25,21 @@ vi.mock("@/integrations/supabase/client", () => ({
       };
       chain.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
         Promise.resolve({
-          data: ((rows[table] ?? []) as Record<string, unknown>[]).filter((r) =>
+          data: writeResponse ?? ((rows[table] ?? []) as Record<string, unknown>[]).filter((r) =>
             filters.every(([c, v]) => r[c] === undefined || r[c] === v)
           ),
           error: null,
         }).then(res, rej);
       chain.insert = (payload: unknown) => {
         inserts.push({ table, payload });
+        return chain;
+      };
+      chain.upsert = (payload: Record<string, unknown>[], options: { onConflict: string; ignoreDuplicates: boolean }) => {
+        if (options.onConflict !== "id" || !options.ignoreDuplicates) throw new Error("Replays must be insert-only");
+        inserts.push({ table, payload });
+        const known = new Set((rows[table] ?? []).map((row) => row.id));
+        writeResponse = payload.filter((row) => !known.has(row.id));
+        rows[table] = [...(rows[table] ?? []), ...writeResponse];
         return chain;
       };
       chain.single = async () => ({ data: inserts[inserts.length - 1]?.payload, error: null });
@@ -76,6 +85,7 @@ const cardFor = async (name: string) =>
   (await screen.findAllByTestId("quarterly-aircraft")).find((c) => c.textContent?.includes(name)) as HTMLElement;
 
 beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
   rows = { aircraft, maintenance_log: [], aircraft_flight_hours: [] };
   inserts.length = 0;
 });
@@ -156,4 +166,39 @@ describe("MaintenanceQuarterly", () => {
     expect(p).toMatchObject({ aircraft_id: A1, total_flight_hours: 27.1, source: "manual", entered_by: "user-1", entered_by_name: "TEST person" });
     expect(typeof p.entered_at).toBe("string");
   });
+});
+
+
+// Same report layout as AirData. All data values are fixtures.
+// Serial numbers and operator names here are fixtures, not live records.
+it("previews six AirData services, saves once, and blocks a second import from the quarterly screen", async () => {
+  rows.batteries = [{ id: "battery-test", serial_number: "TEST-BAT-1", model: "Battery", status: "active" }];
+  const report = [
+    ["Equipment Name","Equipment Serial Number","Service Name","Service Status","Completed By","Completed On","Due Since","Flights included in service","Airtime Mins included in service","Battery Charges included in service","Service Notes"],
+    ...([["TEST-BAT-1","Basic Battery","2026-08-14"],["TEST-BAT-1","Basic Battery","2026-08-13"],
+      ["SN-TEST-1","Basic Drone","2026-07-09"],["TEST-BAT-1","Basic Battery","2026-06-12"],
+      ["TEST-BAT-1","Basic Battery","2026-04-20"],["SN-TEST-2","Basic Drone","2026-04-20"]].map(([sn, name, date]) =>
+      [sn,sn,name,"Completed","Tester",date,"","10","12","1",""])),
+  ].map((r) => r.join("\t")).join("\n").replace(/2026-/g, "2025-");
+  renderPage();
+  const paste = await screen.findByLabelText("Paste AirData maintenance table");
+  const preview = screen.getByRole("button", { name: "Preview maintenance import" });
+  fireEvent.change(paste, { target: { value: report } });
+  await waitFor(() => expect((preview as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(preview);
+  const save = await screen.findByRole("button", { name: "Save 6 matched record(s)" });
+  expect(inserts).toHaveLength(0);
+  fireEvent.click(save);
+  await screen.findByText(/Saved 6 completed service record/);
+  expect(inserts).toHaveLength(1);
+  expect(inserts[0].table).toBe("maintenance_log");
+  expect(rows.maintenance_log).toHaveLength(6);
+  expect(rows.maintenance_log.filter((r) => r.equipment_type === "battery").every((r) => r.aircraft_id === null)).toBe(true);
+  expect(rows.aircraft_flight_hours).toHaveLength(0);
+  fireEvent.change(paste, { target: { value: report + "\n" } });
+  fireEvent.click(preview);
+  await screen.findByText(/0 ready to save/);
+  expect(screen.getAllByText("Already imported. Existing entry will not be overwritten.")).toHaveLength(6);
+  expect((screen.getByRole("button", { name: "Save 0 matched record(s)" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(inserts).toHaveLength(1);
 });
