@@ -41,7 +41,10 @@ export const FH_ONLY_TEMPLATE_CODES: readonly string[] = [
 export const FH_ONLY_DATA_NAMES: readonly string[] = ["bd_opportunities", "bd_stats"];
 
 /** Source folders that make up the F&H Contracts desk, the one place bids show. */
-export const FH_CONTRACTS_DIRS: readonly string[] = ["src/pages/admin/contracts/"];
+export const FH_CONTRACTS_DIRS: readonly string[] = [
+  "src/pages/fh/contracts/",
+  "src/pages/fh/fhMenu.ts", // F&H desk menu; names the bid table in a comment
+];
 
 export function isSentinelService(code: string | null | undefined): boolean {
   return !!code && SENTINEL_SERVICE_CODES.includes(code);
